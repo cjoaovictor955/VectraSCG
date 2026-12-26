@@ -1,0 +1,14 @@
+/target/
+/.build-tools/
+/tools/
+/dist/
+*.log
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+*.bak
+/VALIDACAO.md
+/AGENTS.md
+

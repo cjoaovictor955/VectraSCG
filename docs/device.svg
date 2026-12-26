@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 580 550" width="580" height="550" fill="none">
+<defs>
+<linearGradient id="sky" x2=".25" y2="1"><stop stop-color="#121041"/><stop offset=".35" stop-color="#353898"/><stop offset=".65" stop-color="#4fceb5"/><stop offset="1" stop-color="#102237"/></linearGradient>
+<linearGradient id="sea" x2="0" y2="1"><stop stop-color="#7df7cf"/><stop offset=".2" stop-color="#1d8a97"/><stop offset="1" stop-color="#060e23"/></linearGradient>
+<linearGradient id="light" x1="1" x2="0" y2=".5"><stop stop-color="#a2faff"/><stop offset=".51" stop-color="#68f6ba"/><stop offset="1" stop-color="#06c6ea" stop-opacity="0"/></linearGradient>
+<linearGradient id="metal" x2="1" y2=".3"><stop stop-color="#cfdae8"/><stop offset=".2" stop-color="#364054"/><stop offset=".73" stop-color="#171927"/><stop offset=".94" stop-color="#a9bccb"/><stop offset="1" stop-color="#353e50"/></linearGradient>
+<clipPath id="screen"><rect x="175" y="32" width="230" height="486" rx="31"/></clipPath>
+<pattern id="stars" width="99" height="83" patternUnits="userSpaceOnUse"><path stroke="#fff" stroke-linecap="round" stroke-width="1.3" opacity=".72" d="M5 55h.3M36 9h.4M75 36h0M52 78h0M1 23h0M89 69h.3"/></pattern>
+<radialGradient id="aura"><stop stop-color="#18fdc9" stop-opacity=".29"/><stop offset="1" stop-color="#23daa8" stop-opacity="0"/></radialGradient>
+</defs>
+<ellipse cx="290" cy="275" rx="290" ry="275" fill="url(#aura)"/>
+<g stroke="#70efc7" stroke-opacity=".22"><circle cx="290" cy="275" r="224"/><circle cx="290" cy="275" r="175"/><circle cx="290" cy="275" r="260" stroke-dasharray="2 7"/></g>
+<path d="M66 275h448M290 0v550" stroke="#60e6bc" stroke-opacity=".35" stroke-dasharray="3 8"/>
+<g fill="#7fffd6"><circle cx="66" cy="275" r="4"/><circle cx="514" cy="275" r="4"/><circle cx="445" cy="113" r="3"/><circle cx="112" cy="411" r="3"/></g>
+<path stroke="#607082" stroke-width="6" stroke-linecap="round" d="M166 130v68M414 166v56M414 256v30"/>
+<rect x="166" y="23" width="248" height="504" rx="40" fill="#070c14" stroke="url(#metal)" stroke-width="4"/>
+<g clip-path="url(#screen)">
+<path fill="url(#sky)" d="M175 32h230v486H175z"/><path fill="url(#stars)" d="M175 32h230v285H175z"/>
+<path fill="url(#light)" opacity=".8" d="M159 115Q255 301 289 177T420 68V11Q299 181 287 211T152 77"/>
+<path fill="url(#light)" opacity=".55" d="M131 203Q201 314 306 194T426 21V160Q331 86 321 187T131 203"/>
+<path fill="#92ffdc" opacity=".35" d="M169 207Q222 302 318 184T420 134Q334 97 315 198T169 207"/>
+<circle cx="305" cy="304" r="31" fill="#fffbca"/>
+<path fill="#358c96" d="m165 318 57-35 30 10 26 18 73-40 55 32v58H165"/>
+<path fill="#255977" d="M175 294l33 11 10-7 53 23 21-3 25 5 30-22 12 3 47-36v80H174"/>
+<path fill="#102d4d" d="M160 275l88 45 51 17 46-18 27-6 50-39v66H160"/>
+<path fill="url(#sea)" d="M175 339h230v180H175z"/>
+<path fill="#ffecc1" opacity=".8" d="M282 340h48l-14 2 9 2-30 2 23 3-33 1 28 3-19 1 23 3-35-1 22-4-24-4 19-3z"/>
+<path fill="#09172c" d="M170 302l62 31 39 9-50 7 56 6-75 11 50 14-93 33zm248 1-56 32-28 10 48 12-63 14 74 11-32 12 61 42z"/>
+<path fill="#060f21" d="m165 354 66 32 46 12-60 18 89-3 118-38v151H163z"/>
+<text x="290" y="154" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-weight="300" font-size="67" letter-spacing="-4" fill="white">10:08</text>
+<circle cx="290" cy="47" r="6" fill="#06080d"/>
+<g stroke="#fff" stroke-width="2"><path d="M347 51l4-5 3 5 4-7M362 45q6-5 12 0m-10 3q4-4 8 0m-5 3h2"/><rect x="379" y="44" width="11" height="6" rx="1"/></g>
+<rect x="250" y="506" width="80" height="4" rx="2" fill="#eef4fa"/>
+<g fill="#c5f9e8"><circle cx="217" cy="455" r="19"/><circle cx="266" cy="455" r="19" fill="#accaff"/><circle cx="315" cy="455" r="19" fill="#d4c5ff"/><circle cx="364" cy="455" r="19"/></g>
+<g stroke="#10253c" stroke-width="3" stroke-linejoin="round"><path d="M208 449l5-4 4 6-3 3 5 5 4-3 4 5-4 4q-12-1-15-16Z"/><path d="M257 448h18v12h-10l-6 4v-4h-2zM310 447l12 8-12 8z"/><circle cx="364" cy="455" r="9"/><circle cx="364" cy="455" r="3"/></g>
+</g>
+<g transform="translate(346 223) rotate(-11)"><path d="M0 0l2 53 13-13 11 23 10-5-11-22 18-2Z" fill="#0b1522" stroke="#fff" stroke-width="3.5" stroke-linejoin="round"/></g>
+<g transform="translate(56 164)"><rect width="100" height="48" rx="14" fill="#0f1e27" stroke="#325a59"/><path stroke="#70f2c5" stroke-width="2" d="M20 21q10-10 20 0m-16 5q6-7 12 0m-8 4q2-2 4 0"/><text fill="#d3e8ed" x="49" y="29" font-size="14" font-family="Arial">Wi-Fi</text></g>
+<g transform="translate(425 335)"><rect width="97" height="48" rx="14" fill="#0f1e27" stroke="#325a59"/><path stroke="#70f2c5" stroke-width="2" d="M28 36V12m-4 5 4-5 4 5m-4 14-7-6v-5m7 7 7-6v-4"/><text fill="#d3e8ed" x="48" y="29" font-size="14" font-family="Arial">USB</text></g></svg>

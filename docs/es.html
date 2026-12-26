@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; connect-src 'none'; script-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Duplica la pantalla por USB o Wi-Fi. Usa el ratón y el teclado o mantén una ventana de solo lectura junto a tu trabajo.">
+<title>VectraSCG — Tu Android. En tu PC.</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+<link rel="alternate" hreflang="en" href="index.html">
+<link rel="alternate" hreflang="pt-BR" href="pt.html">
+<link rel="alternate" hreflang="es" href="es.html">
+</head>
+<body>
+<header><nav class="wrap">
+<a class="logo" href="es.html"><img src="mark.svg" width="38" height="38" alt=""><span>Vectra<span>SCG</span></span></a>
+<div class="row"><a class="navlink" href="#setup">Instalación</a><a class="navlink" href="https://github.com/cjoaovictor955/VectraSCG">GitHub ↗</a>
+<div class="langs" role="group" aria-label="Idiomas"><a lang="en" hreflang="en" href="index.html" aria-label="English">EN</a><a lang="pt-BR" hreflang="pt-BR" href="pt.html" aria-label="Português">PT</a><a lang="es" hreflang="es" href="es.html" aria-label="Español" aria-current="page">ES</a></div></div>
+</nav></header>
+<main>
+<section class="hero"><div class="wrap grid">
+<div><div class="tag">Security Control Gateway</div>
+<h1>Tu Android.<em>En tu PC.</em></h1><p class="intro">Duplica la pantalla por USB o Wi-Fi. Usa el ratón y el teclado o mantén una ventana de solo lectura junto a tu trabajo.</p>
+<div class="row actions"><a class="cta" href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.13.1/VectraSCG-0.13.1-windows-x64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Descargar para Windows</a>
+<a href="#verify">Verificar archivo ↓</a></div>
+<p class="small">v0.13.1 · Windows x64 · ZIP portátil · App en portugués de Brasil</p></div>
+<img class="art" src="device.svg" alt="">
+</div></section>
+<section id="setup" class="guide"><div class="wrap">
+<h2>Tu primera conexión</h2>
+<ol class="steps"><li><span class="num">01</span><h3>Verifica y extrae</h3><p>Compara el SHA-256 según las instrucciones de abajo y extrae el ZIP completo en una carpeta nueva. Abre VectraSCG.exe sin permisos de administrador.</p></li>
+<li><span class="num">02</span><h3>Conecta el teléfono</h3><p>Activa la depuración USB, usa un cable de datos y autoriza el PC en Android. Para la depuración inalámbrica, vincula el equipo desde Conexões en una red privada.</p></li>
+<li><span class="num">03</span><h3>Elige los permisos</h3><p>Selecciona el dispositivo y pulsa Autorizar e conectar. Para ver sin controlar, elige Somente visualizar. Ctrl + Alt + F8 libera el ratón.</p></li></ol>
+<details id="verify" open><summary>¿Cómo verifico la descarga?</summary><p>Ejecuta el comando de abajo en PowerShell desde la carpeta de descargas. Compara el resultado con el archivo de verificación. Si no coincide, detente. La aplicación no tiene firma digital. Mantén activas las protecciones de Windows. <a href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.13.1/VectraSCG-0.13.1-windows-x64.zip.sha256">SHA-256 ↗</a></p>
+<code>Get-FileHash -Algorithm SHA256 .\VectraSCG-0.13.1-windows-x64.zip</code></details>
+<details><summary>¿Funciona con la pantalla rota?</summary><p>Android debe arrancar y permitir la autorización ADB o confiar ya en el PC. VectraSCG no evita el bloqueo de pantalla, el cifrado ni nuevas solicitudes de autorización.</p></details>
+<details><summary>¿Qué datos salen del PC?</summary><p>La conexión es local. El audio y la sincronización automática del portapapeles empiezan desactivados. Los proveedores de IA opcionales reciben los mensajes y resultados que autorices. Nunca expongas ADB a internet.</p></details>
+</div></section>
+<section class="wrap preview">
+<img src="workspace.png" loading="lazy" alt="Vista previa de la edición de desarrollo en portugués a la espera de un Android autorizado">
+<div><h2>Una ventana a tu medida.</h2><p>Usa Só tela para mantener una vista compacta. Organiza archivos, pausa transferencias y consulta la frecuencia de fotogramas. No necesitas una cuenta.</p><a href="https://github.com/cjoaovictor955/VectraSCG#readme">Ver el proyecto ↗</a></div>
+</section></main>
+<footer><div class="wrap"><span>VectraSCG · Security Control Gateway</span><div class="row"><a href="https://github.com/cjoaovictor955/VectraSCG/blob/main/SECURITY.md">Seguridad</a><a href="https://github.com/cjoaovictor955/VectraSCG/blob/main/LICENSE">Licencia MIT</a><a href="https://github.com/cjoaovictor955/VectraSCG">GitHub ↗</a></div></div></footer>
+</body></html>

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; connect-src 'none'; script-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Mirror your phone over USB or Wi-Fi. Use your mouse and keyboard, or keep a view-only window beside your work.">
+<title>VectraSCG — Your Android. On your PC.</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+<link rel="alternate" hreflang="en" href="index.html">
+<link rel="alternate" hreflang="pt-BR" href="pt.html">
+<link rel="alternate" hreflang="es" href="es.html">
+</head>
+<body>
+<header><nav class="wrap">
+<a class="logo" href="index.html"><img src="mark.svg" width="38" height="38" alt=""><span>Vectra<span>SCG</span></span></a>
+<div class="row"><a class="navlink" href="#setup">Installation</a><a class="navlink" href="https://github.com/cjoaovictor955/VectraSCG">GitHub ↗</a>
+<div class="langs" role="group" aria-label="Languages"><a lang="en" hreflang="en" href="index.html" aria-label="English" aria-current="page">EN</a><a lang="pt-BR" hreflang="pt-BR" href="pt.html" aria-label="Português">PT</a><a lang="es" hreflang="es" href="es.html" aria-label="Español">ES</a></div></div>
+</nav></header>
+<main>
+<section class="hero"><div class="wrap grid">
+<div><div class="tag">Security Control Gateway</div>
+<h1>Your Android.<em>On your PC.</em></h1><p class="intro">Mirror your phone over USB or Wi-Fi. Use your mouse and keyboard, or keep a view-only window beside your work.</p>
+<div class="row actions"><a class="cta" href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.13.1/VectraSCG-0.13.1-windows-x64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Download for Windows</a>
+<a href="#verify">Check the file ↓</a></div>
+<p class="small">v0.13.1 · Windows x64 · Portable ZIP · App in Brazilian Portuguese</p></div>
+<img class="art" src="device.svg" alt="">
+</div></section>
+<section id="setup" class="guide"><div class="wrap">
+<h2>Set up your first session</h2>
+<ol class="steps"><li><span class="num">01</span><h3>Check and extract</h3><p>Compare the SHA-256 below, then extract the complete ZIP into a new folder. Open VectraSCG.exe without administrator privileges.</p></li>
+<li><span class="num">02</span><h3>Connect your phone</h3><p>Enable USB debugging, use a data cable and approve your PC on Android. For wireless debugging, pair under Conexões on a private network.</p></li>
+<li><span class="num">03</span><h3>Choose your permissions</h3><p>Select your device and click Autorizar e conectar. Choose Somente visualizar for view-only access. Press Ctrl + Alt + F8 to release your mouse.</p></li></ol>
+<details id="verify" open><summary>How do I verify the download?</summary><p>In PowerShell, run the command below from your download folder. Compare the result with the checksum file. Stop if they differ. The app is unsigned. Keep Windows security protections enabled. <a href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.13.1/VectraSCG-0.13.1-windows-x64.zip.sha256">SHA-256 ↗</a></p>
+<code>Get-FileHash -Algorithm SHA256 .\VectraSCG-0.13.1-windows-x64.zip</code></details>
+<details><summary>Can I use a phone with a broken screen?</summary><p>Only if Android boots and you can authorize ADB or the PC is already trusted. VectraSCG cannot bypass a lock screen, encryption or a new authorization prompt.</p></details>
+<details><summary>What leaves my computer?</summary><p>Mirroring uses a local connection. Audio and automatic clipboard sync start disabled. Optional AI providers receive prompts and results you approve. Never expose ADB to the internet.</p></details>
+</div></section>
+<section class="wrap preview">
+<img src="workspace.png" loading="lazy" alt="Developer preview in Portuguese, waiting for an authorized Android device">
+<div><h2>A window that fits your workflow.</h2><p>Switch to Só tela to keep a compact mirror in view. Queue files, pause transfers and check frame delivery. No account required.</p><a href="https://github.com/cjoaovictor955/VectraSCG#readme">Explore the project ↗</a></div>
+</section></main>
+<footer><div class="wrap"><span>VectraSCG · Security Control Gateway</span><div class="row"><a href="https://github.com/cjoaovictor955/VectraSCG/blob/main/SECURITY.md">Security</a><a href="https://github.com/cjoaovictor955/VectraSCG/blob/main/LICENSE">License MIT</a><a href="https://github.com/cjoaovictor955/VectraSCG">GitHub ↗</a></div></div></footer>
+</body></html>
