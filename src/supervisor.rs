@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+const BUILD_INTERVAL: Duration = Duration::from_secs(2);
+
 fn read_lines(
     reader: impl Read,
     tx: SyncSender<Value>,
@@ -73,6 +75,57 @@ fn failure(id: Value, message: &str) -> Value {
         id,
         json!({"isError":true,"content":[{"type":"text","text":message}]}),
     )
+}
+
+#[derive(Default)]
+struct Pending {
+    // IDs numéricos no pipe separam qualquer ID do cliente das RPCs internas.
+    ids: HashMap<u64, Value>,
+    next: u64,
+}
+
+impl Pending {
+    fn worker_id(&self, client_id: &Value) -> Option<u64> {
+        self.ids
+            .iter()
+            .find_map(|(&wire, original)| (original == client_id).then_some(wire))
+    }
+
+    fn register(&mut self, message: &mut Value) {
+        self.next += 1;
+        let id = std::mem::replace(&mut message["id"], Value::from(self.next));
+        self.ids.insert(self.next, id);
+    }
+
+    fn translate_cancel(&self, message: &mut Value) -> bool {
+        let Some(wire) = self.worker_id(&message["params"]["requestId"]) else {
+            return false;
+        };
+        message["params"]["requestId"] = Value::from(wire);
+        true
+    }
+
+    fn forward(&mut self, mut message: Value, output: &mut impl Write) -> Result<(), String> {
+        if is_internal_id(&message) {
+            return Ok(());
+        }
+        if let Some(wire) = message["id"].as_u64() {
+            let Some(original) = self.ids.remove(&wire) else {
+                return Ok(());
+            };
+            message["id"] = original;
+        }
+        send(output, &message)
+    }
+
+    fn wait_timeout(&self, since_check: Duration) -> Duration {
+        if self.ids.is_empty() {
+            BUILD_INTERVAL.saturating_sub(since_check)
+        } else {
+            // Detecta saída do filho mesmo se um descendente ainda tiver o pipe.
+            Duration::from_millis(20)
+        }
+    }
 }
 
 struct Backend {
@@ -421,7 +474,7 @@ pub fn run() -> Result<(), String> {
     thread::spawn(move || read_lines(io::stdin(), tx, 8 * 1024 * 1024, wake, true));
     let mut output = io::stdout();
     let mut ready = false;
-    let mut pending = HashMap::<String, Value>::new();
+    let mut pending = Pending::default();
     let mut checked = Instant::now();
     loop {
         let mut backend_dead = false;
@@ -429,15 +482,7 @@ pub fn run() -> Result<(), String> {
             let mut output_closed = false;
             loop {
                 match backend.output.try_recv() {
-                    Ok(message) => {
-                        if is_internal_id(&message) {
-                            continue;
-                        }
-                        if let Some(id) = message.get("id") {
-                            pending.remove(&id.to_string());
-                        }
-                        send(&mut output, &message)?;
-                    }
+                    Ok(message) => pending.forward(message, &mut output)?,
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         output_closed = true;
@@ -463,15 +508,7 @@ pub fn run() -> Result<(), String> {
                             .output
                             .recv_timeout(remaining.min(Duration::from_millis(20)))
                         {
-                            Ok(message) => {
-                                if is_internal_id(&message) {
-                                    continue;
-                                }
-                                if let Some(id) = message.get("id") {
-                                    pending.remove(&id.to_string());
-                                }
-                                send(&mut output, &message)?;
-                            }
+                            Ok(message) => pending.forward(message, &mut output)?,
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
@@ -484,7 +521,7 @@ pub fn run() -> Result<(), String> {
             runtime.backend = None;
             runtime.backend_version = None;
             runtime.log("Interface encerrada; transporte disponível. Consultas de conexão não reabrem a janela.");
-            for (_, id) in pending.drain() {
+            for (_, id) in pending.ids.drain() {
                 send(
                     &mut output,
                     &failure(
@@ -496,8 +533,8 @@ pub fn run() -> Result<(), String> {
         }
         if ready
             && runtime.backend.is_some()
-            && pending.is_empty()
-            && checked.elapsed() >= Duration::from_secs(2)
+            && pending.ids.is_empty()
+            && checked.elapsed() >= BUILD_INTERVAL
         {
             checked = Instant::now();
             if !runtime.loaded_hash.is_empty()
@@ -516,13 +553,13 @@ pub fn run() -> Result<(), String> {
                 }
             }
         }
-        let message = match input.try_recv() {
+        let mut message = match input.try_recv() {
             Ok(message) => message,
             Err(mpsc::TryRecvError::Empty) => {
                 // Pipes acordam o supervisor imediatamente. O prazo só acompanha
                 // término do filho/build; não impõe atraso a respostas prontas.
                 if runtime.backend.is_some() {
-                    let _ = awakened.recv_timeout(Duration::from_millis(20));
+                    let _ = awakened.recv_timeout(pending.wait_timeout(checked.elapsed()));
                 } else {
                     let _ = awakened.recv();
                 }
@@ -547,7 +584,7 @@ pub fn run() -> Result<(), String> {
         let id = message.get("id").cloned();
         if id
             .as_ref()
-            .is_some_and(|id| pending.contains_key(&id.to_string()))
+            .is_some_and(|id| pending.worker_id(id).is_some())
         {
             send(
                 &mut output,
@@ -606,10 +643,8 @@ pub fn run() -> Result<(), String> {
             continue;
         }
         let name = message["params"]["name"].as_str().unwrap_or_default();
-        let arguments = message["params"]
-            .get("arguments")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let empty_args = json!({});
+        let arguments = message["params"].get("arguments").unwrap_or(&empty_args);
         if method == "tools/call"
             && matches!(
                 name,
@@ -617,7 +652,7 @@ pub fn run() -> Result<(), String> {
             )
         {
             let Some(id) = id else { continue };
-            if !arguments.as_object().is_some_and(|a| a.is_empty()) {
+            if !arguments.as_object().is_some_and(|args| args.is_empty()) {
                 send(
                     &mut output,
                     &failure(id, "arguments deve ser objeto vazio."),
@@ -626,7 +661,7 @@ pub fn run() -> Result<(), String> {
             }
             let value = match name {
                 "vectra_dev_lifecycle" => Ok(json!({"events":runtime.logs})),
-                "vectra_dev_reload" if !pending.is_empty() => {
+                "vectra_dev_reload" if !pending.ids.is_empty() => {
                     Err("Aguarde os pedidos em andamento; nenhum será repetido.".into())
                 }
                 "vectra_dev_reload" => match runtime.reload() {
@@ -655,11 +690,12 @@ pub fn run() -> Result<(), String> {
         }
         let Some(id) = id else {
             if method.starts_with("notifications/")
+                && (method != "notifications/cancelled" || pending.translate_cancel(&mut message))
                 && let Some(backend) = &mut runtime.backend
                 && let Some(input) = backend.input.as_mut()
                 && let Err(error) = send(input, &message)
             {
-                for (_, pending_id) in pending.drain() {
+                for (_, pending_id) in pending.ids.drain() {
                     send(
                         &mut output,
                         &failure(
@@ -683,7 +719,7 @@ pub fn run() -> Result<(), String> {
             continue;
         }
         if runtime.backend.is_none()
-            && let Err(error) = mcp::operation(name, &arguments)
+            && let Err(error) = mcp::operation(name, arguments)
         {
             send(&mut output, &failure(id, &error))?;
             continue;
@@ -706,14 +742,11 @@ pub fn run() -> Result<(), String> {
                 &json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
             )?;
         }
-        if pending.len() >= 16 || pending.contains_key(&id.to_string()) {
-            send(
-                &mut output,
-                &failure(id, "Fila ocupada ou identificador repetido."),
-            )?;
+        if pending.ids.len() >= 16 {
+            send(&mut output, &failure(id, "Fila MCP ocupada."))?;
             continue;
         }
-        pending.insert(id.to_string(), id);
+        pending.register(&mut message);
         let transport = runtime
             .backend
             .as_mut()
@@ -721,7 +754,7 @@ pub fn run() -> Result<(), String> {
             .ok_or_else(|| "Interface encerrando; tente novamente após a saída.".to_owned())
             .and_then(|input| send(input, &message));
         if let Err(error) = transport {
-            for (_, id) in pending.drain() {
+            for (_, id) in pending.ids.drain() {
                 send(
                     &mut output,
                     &failure(
@@ -742,6 +775,68 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_id_with_internal_prefix_receives_its_response_and_releases_the_queue() {
+        let mut pending = Pending::default();
+        let mut message = json!({"jsonrpc":"2.0","id":"vectra-internal-1","method":"tools/call"});
+        let mut output = Vec::new();
+        pending.register(&mut message);
+        let response = result(message["id"].clone(), json!({"ok":true}));
+        pending.forward(response, &mut output).unwrap();
+        assert!(pending.ids.is_empty());
+        let received: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(received["id"], "vectra-internal-1");
+        assert_eq!(received["result"]["ok"], true);
+    }
+
+    #[test]
+    fn cancellations_and_late_replies_do_not_cross_request_ids() {
+        let mut pending = Pending::default();
+        let mut first = json!({"id":"1"});
+        let mut second = json!({"id":1});
+        pending.register(&mut first);
+        pending.register(&mut second);
+        assert_ne!(first["id"], second["id"]);
+        let mut cancel = json!({"method":"notifications/cancelled","params":{"requestId":1}});
+        assert!(pending.translate_cancel(&mut cancel));
+        assert_eq!(cancel["params"]["requestId"], second["id"]);
+
+        let mut output = Vec::new();
+        let response = result(second["id"].clone(), json!({}));
+        pending.forward(response.clone(), &mut output).unwrap();
+        let received: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(received["id"], 1);
+        output.clear();
+        cancel["params"]["requestId"] = json!(1);
+        assert!(!pending.translate_cancel(&mut cancel));
+        pending.forward(response, &mut output).unwrap();
+        pending
+            .forward(result(json!("vectra-internal-9"), json!({})), &mut output)
+            .unwrap();
+        assert!(output.is_empty());
+        pending
+            .forward(result(first["id"].clone(), json!({})), &mut output)
+            .unwrap();
+        let received: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(received["id"], "1");
+        assert!(pending.ids.is_empty());
+    }
+
+    #[test]
+    fn idle_backend_waits_for_build_deadline_and_busy_backend_checks_child_exit() {
+        let mut pending = Pending::default();
+        assert_eq!(
+            pending.wait_timeout(Duration::from_millis(250)),
+            Duration::from_millis(1750)
+        );
+        assert_eq!(pending.wait_timeout(Duration::from_secs(3)), Duration::ZERO);
+        pending.register(&mut json!({"id":1}));
+        assert_eq!(
+            pending.wait_timeout(Duration::from_secs(3)),
+            Duration::from_millis(20)
+        );
+    }
+
     #[test]
     fn reader_limits_messages_and_preserves_protocol_values() {
         let (tx, rx) = mpsc::sync_channel(2);

@@ -23,9 +23,9 @@
 <section class="hero"><div class="wrap grid">
 <div><div class="tag">Security Control Gateway</div>
 <h1>Tu Android.<em>En tu PC.</em></h1><p class="intro">Duplica la pantalla por USB o Wi-Fi. Usa el ratón y el teclado o mantén una ventana de solo lectura junto a tu trabajo.</p>
-<div class="row actions"><a class="cta" href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.13.1/VectraSCG-0.13.1-windows-x64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Descargar para Windows</a>
+<div class="row actions"><a class="cta" href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.14.0/VectraSCG-0.14.0-windows-x64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Descargar para Windows</a>
 <a href="#verify">Verificar archivo ↓</a></div>
-<p class="small">v0.13.1 · Windows x64 · ZIP portátil · App en portugués de Brasil</p></div>
+<p class="small">v0.14.0 · Windows x64 · ZIP portátil · App en portugués de Brasil</p></div>
 <img class="art" src="device.svg" alt="">
 </div></section>
 <section id="setup" class="guide"><div class="wrap">
@@ -33,8 +33,10 @@
 <ol class="steps"><li><span class="num">01</span><h3>Verifica y extrae</h3><p>Compara el SHA-256 según las instrucciones de abajo y extrae el ZIP completo en una carpeta nueva. Abre VectraSCG.exe sin permisos de administrador.</p></li>
 <li><span class="num">02</span><h3>Conecta el teléfono</h3><p>Activa la depuración USB, usa un cable de datos y autoriza el PC en Android. Para la depuración inalámbrica, vincula el equipo desde Conexões en una red privada.</p></li>
 <li><span class="num">03</span><h3>Elige los permisos</h3><p>Selecciona el dispositivo y pulsa Autorizar e conectar. Para ver sin controlar, elige Somente visualizar. Ctrl + Alt + F8 libera el ratón.</p></li></ol>
-<details id="verify" open><summary>¿Cómo verifico la descarga?</summary><p>Ejecuta el comando de abajo en PowerShell desde la carpeta de descargas. Compara el resultado con el archivo de verificación. Si no coincide, detente. La aplicación no tiene firma digital. Mantén activas las protecciones de Windows. <a href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.13.1/VectraSCG-0.13.1-windows-x64.zip.sha256">SHA-256 ↗</a></p>
-<code>Get-FileHash -Algorithm SHA256 .\VectraSCG-0.13.1-windows-x64.zip</code></details>
+<details id="verify" open><summary>¿Cómo verifico la descarga?</summary><p>Ejecuta el comando de abajo en PowerShell desde la carpeta de descargas. Compara el resultado con el archivo de verificación. Si no coincide, detente. La aplicación no tiene firma digital. Mantén activas las protecciones de Windows. <a href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.14.0/VectraSCG-0.14.0-windows-x64.zip.sha256">SHA-256 ↗</a></p>
+<code>Get-FileHash -Algorithm SHA256 .\VectraSCG-0.14.0-windows-x64.zip</code></details>
+<details><summary>¿Cómo uso un teléfono de pocos recursos con la pantalla apagada?</summary><p>En <strong>Configuração</strong>, elige <strong>Poupar bateria · só no PC</strong> para usar 480 px, 15 FPS y 1 Mb/s sin audio. En una sesión de control, la aplicación solicita a Android que apague la pantalla física. Con el vídeo enfocado, Alt izquierdo + O la apaga y Alt izquierdo + Mayús + O la enciende. Android aún puede activar o bloquear el teléfono. Para leer texto, prueba <strong>Leitura</strong> con 720 px y 5 FPS.</p>
+<a href="settings.png"><img class="settings-shot" src="settings.png" alt="Perfiles de vídeo y estimación de tráfico en la interfaz en portugués de Brasil" width="1320" height="880" loading="lazy"></a></details>
 <details><summary>¿Funciona con la pantalla rota?</summary><p>Android debe arrancar y permitir la autorización ADB o confiar ya en el PC. VectraSCG no evita el bloqueo de pantalla, el cifrado ni nuevas solicitudes de autorización.</p></details>
 <details><summary>¿Qué datos salen del PC?</summary><p>La conexión es local. El audio y la sincronización automática del portapapeles empiezan desactivados. Los proveedores de IA opcionales reciben los mensajes y resultados que autorices. Nunca expongas ADB a internet.</p></details>
 </div></section>

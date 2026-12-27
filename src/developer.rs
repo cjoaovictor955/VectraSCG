@@ -13,7 +13,19 @@ use std::{
 
 pub enum Action {
     Files(String),
+    Tree {
+        path: String,
+        max_depth: usize,
+        offset: usize,
+        limit: usize,
+    },
     Read(String),
+    ReadRange {
+        path: String,
+        start_line: usize,
+        limit: usize,
+        expected: Option<String>,
+    },
     Search {
         path: String,
         query: String,
@@ -31,6 +43,16 @@ pub enum Action {
 }
 pub struct Workspace {
     root: PathBuf,
+}
+struct SourceEntry {
+    path: String,
+    directory: bool,
+    bytes: u64,
+}
+impl SourceEntry {
+    fn as_json(&self) -> Value {
+        json!({"path": self.path, "directory": self.directory, "bytes": self.bytes})
+    }
 }
 fn is_excluded_component(name_lower: &str) -> bool {
     [".git", "target", "dist", "tools", ".build-tools"].contains(&name_lower)
@@ -124,44 +146,139 @@ impl Workspace {
         }
         Ok(path)
     }
+    // A listagem original continua limitada aos 5.000 itens visíveis de uma pasta.
+    // A árvore também limita o trabalho antes da paginação, incluindo nomes omitidos.
+    fn entries(
+        &self,
+        path: &str,
+        tree_depth: Option<usize>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<SourceEntry>, String> {
+        let mut pending = vec![(path.to_owned(), tree_depth.unwrap_or(1))];
+        let mut files = Vec::new();
+        let mut scanned = 0;
+        let mut path_bytes = 0;
+        while let Some((dir, depth)) = pending.pop() {
+            if cancelled() {
+                return Err("Listagem cancelada.".into());
+            }
+            let target = self.resolve(&dir)?;
+            for entry in fs::read_dir(target).map_err(|e| e.to_string())? {
+                if cancelled() {
+                    return Err("Listagem cancelada.".into());
+                }
+                scanned += 1;
+                if tree_depth.is_some() && scanned > 5000 {
+                    return Err(
+                        "Árvore excede 5.000 entradas. Reduza max_depth ou selecione uma subpasta."
+                            .into(),
+                    );
+                }
+                let entry_path = entry.map_err(|e| e.to_string())?.path();
+                let metadata = fs::symlink_metadata(&entry_path).map_err(|e| e.to_string())?;
+                if crate::fs_support::is_link(&metadata) {
+                    continue;
+                }
+                let Some(relative) = entry_path
+                    .strip_prefix(&self.root)
+                    .ok()
+                    .and_then(Path::to_str)
+                else {
+                    continue;
+                };
+                let relative = relative.replace('\\', "/");
+                if self.resolve(&relative).is_err() {
+                    continue;
+                }
+                path_bytes += relative.len();
+                if tree_depth.is_some() && (path_bytes > 2 * 1024 * 1024 || relative.len() > 32768)
+                {
+                    return Err("Árvore excede o limite de caminhos. Reduza max_depth ou selecione uma subpasta.".into());
+                }
+                if metadata.is_dir() && depth > 1 {
+                    pending.push((relative.clone(), depth - 1));
+                }
+                files.push(SourceEntry {
+                    path: relative,
+                    directory: metadata.is_dir(),
+                    bytes: metadata.len(),
+                });
+                if files.len() > 5000 {
+                    return Err("Diretório excede 5.000 entradas; selecione uma subpasta.".into());
+                }
+            }
+        }
+        files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+
     pub fn execute(&self, action: Action, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
         if cancelled() {
             return Err("Operação de desenvolvimento cancelada.".into());
         }
         let result = match action {
             Action::Files(path) => {
-                let target = self.resolve(&path)?;
-                let mut files = Vec::new();
-                for entry in fs::read_dir(target).map_err(|e| e.to_string())? {
+                let files: Vec<_> = self
+                    .entries(&path, None, cancelled)?
+                    .iter()
+                    .map(SourceEntry::as_json)
+                    .collect();
+                json!({"workspace":self.root.display().to_string(),"files":files})
+            }
+            Action::Tree {
+                path,
+                max_depth,
+                offset,
+                limit,
+            } => {
+                let files = self.entries(&path, Some(max_depth), cancelled)?;
+                let mut entries = Vec::new();
+                let mut page_bytes = 0;
+                for file in files.iter().skip(offset).take(limit) {
+                    page_bytes += file.path.len();
+                    if page_bytes > 128 * 1024 {
+                        break;
+                    }
+                    entries.push(file.as_json());
+                }
+                let next = offset + entries.len();
+                json!({"path":path,"max_depth":max_depth,"offset":offset,"entries":entries,
+                    "total_entries":files.len(),"next_offset":(next < files.len()).then_some(next)})
+            }
+            Action::ReadRange {
+                path,
+                start_line,
+                limit,
+                expected,
+            } => {
+                let bytes = read_source(&self.resolve(&path)?)?;
+                let revision = hash(&bytes);
+                if expected.is_some_and(|sha| sha != revision) {
+                    return Err("O arquivo mudou. Reinicie a leitura com a versão atual.".into());
+                }
+                let source =
+                    std::str::from_utf8(&bytes).map_err(|_| "Arquivo não é texto UTF-8.")?;
+                let mut content = String::new();
+                let mut total_lines = 0;
+                let mut lines_read = 0;
+                // Preserve os finais LF/CRLF e nunca salte uma linha que não coube na página.
+                for line in source.split_inclusive('\n') {
                     if cancelled() {
-                        return Err("Listagem cancelada.".into());
+                        return Err("Leitura cancelada.".into());
                     }
-                    let entry = entry.map_err(|e| e.to_string())?;
-                    let entry_path = entry.path();
-                    let metadata = fs::symlink_metadata(&entry_path).map_err(|e| e.to_string())?;
-                    if crate::fs_support::is_link(&metadata) {
-                        continue;
-                    }
-                    let Some(relative_str) = entry_path
-                        .strip_prefix(&self.root)
-                        .ok()
-                        .and_then(|p| p.to_str())
-                    else {
-                        continue;
-                    };
-                    let relative = relative_str.replace('\\', "/");
-                    if self.resolve(&relative).is_err() {
-                        continue;
-                    }
-                    files.push(json!({"path":relative,"directory":metadata.is_dir(),"bytes":metadata.len()}));
-                    if files.len() > 5000 {
-                        return Err(
-                            "Diretório excede 5.000 entradas; selecione uma subpasta.".into()
-                        );
+                    total_lines += 1;
+                    if total_lines == start_line + lines_read && lines_read < limit {
+                        if content.len() + line.len() <= 64 * 1024 {
+                            content.push_str(line);
+                            lines_read += 1;
+                        } else if lines_read == 0 {
+                            return Err("Linha excede 64 KiB. Use vectra_dev_read para ler o arquivo completo.".into());
+                        }
                     }
                 }
-                files.sort_by_key(|entry| entry["path"].as_str().unwrap_or("").to_owned());
-                json!({"workspace":self.root.display().to_string(),"files":files})
+                let next = start_line + lines_read;
+                json!({"path":path,"sha256":revision,"start_line":start_line,"lines_read":lines_read,
+                    "content":content,"total_lines":total_lines,"next_line":(next <= total_lines).then_some(next)})
             }
             Action::Search {
                 path,
@@ -501,6 +618,109 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!((reader.info().width, reader.info().height), (2, 1));
         assert_eq!(output["content"][0]["mimeType"], "image/png");
+    }
+    #[test]
+    fn workspace_tree_pages_are_sorted_scoped_and_cancellable() {
+        let (fixture, workspace) = fixture_workspace();
+        for dir in [
+            "src/sub",
+            "src/sub/nested",
+            "src/.git",
+            "src/target",
+            "src/tools",
+        ] {
+            fs::create_dir(fixture.dir.join(dir)).unwrap();
+        }
+        for file in [
+            "src/a.rs",
+            "src/sub/b.rs",
+            "src/sub/nested/c.rs",
+            "src/.env.local",
+            "src/tools/private",
+        ] {
+            fs::write(fixture.dir.join(file), "abc").unwrap();
+        }
+        let action = |offset| {
+            let op = mcp::operation(
+                "vectra_dev_tree",
+                &json!({"path":"src","max_depth":2,"offset":offset,"limit":2}),
+            )
+            .unwrap();
+            assert!(!op.needs_window());
+            let mcp::Operation::Dev(action) = op else {
+                panic!("A árvore deve rodar no worker de desenvolvimento.")
+            };
+            action
+        };
+        let first = workspace.execute(action(0), &|| false).unwrap();
+        let first = &first["structuredContent"];
+        assert_eq!(first["total_entries"], 4);
+        assert_eq!(
+            first["entries"][0],
+            json!({"path":"src/a.rs","directory":false,"bytes":3})
+        );
+        assert_eq!(first["entries"][1]["path"], "src/sub");
+        assert_eq!(first["next_offset"], 2);
+        let last = workspace.execute(action(2), &|| false).unwrap();
+        let last = &last["structuredContent"];
+        assert_eq!(last["entries"][0]["path"], "src/sub/b.rs");
+        assert_eq!(last["entries"][1]["path"], "src/sub/nested");
+        assert!(last["next_offset"].is_null());
+        let checks = std::cell::Cell::new(0);
+        assert!(
+            workspace
+                .execute(action(0), &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() > 2
+                })
+                .unwrap_err()
+                .contains("cancelada")
+        );
+    }
+    #[test]
+    fn workspace_ranges_preserve_lines_and_reject_stale_or_oversized_input() {
+        let (fixture, workspace) = fixture_workspace();
+        let file = fixture.dir.join("src/main.rs");
+        let content = "início\r\n\r\n🚀 fim\núltima";
+        fs::write(&file, content).unwrap();
+        let range = |start, limit, revision: Option<&str>| {
+            let mut args = json!({"path":"src/main.rs","start_line":start,"limit":limit});
+            if let Some(sha) = revision {
+                args["expected_sha256"] = json!(sha);
+            }
+            let op = mcp::operation("vectra_dev_read_range", &args).unwrap();
+            assert!(!op.needs_window());
+            let mcp::Operation::Dev(action) = op else {
+                panic!("A leitura deve rodar no worker de desenvolvimento.")
+            };
+            workspace.execute(action, &|| false)
+        };
+        let revision = hash(content.as_bytes());
+        let page = range(2, 2, None).unwrap();
+        let page = &page["structuredContent"];
+        assert_eq!(page["sha256"], revision);
+        assert_eq!(page["content"], "\r\n🚀 fim\n");
+        assert_eq!(page["total_lines"], 4);
+        assert_eq!(page["next_line"], 4);
+        let last = range(4, 2, Some(&revision)).unwrap();
+        assert_eq!(last["structuredContent"]["content"], "última");
+        assert!(last["structuredContent"]["next_line"].is_null());
+        fs::write(&file, "").unwrap();
+        assert!(range(1, 1, Some(&revision)).is_err());
+        assert_eq!(
+            range(1, 1, None).unwrap()["structuredContent"]["total_lines"],
+            0
+        );
+        fs::write(&file, format!("ok\n{}", "x".repeat(65537))).unwrap();
+        assert_eq!(
+            range(1, 2, None).unwrap()["structuredContent"]["next_line"],
+            2
+        );
+        assert!(range(2, 1, None).is_err());
+        fs::write(&file, [0xFF]).unwrap();
+        assert!(range(1, 1, None).is_err());
+        fs::write(&file, vec![b'a'; 2 * 1024 * 1024 + 1]).unwrap();
+        assert!(range(1, 1, None).is_err());
     }
     #[test]
     fn source_search_is_literal_bounded_utf8_and_respects_workspace_rules() {

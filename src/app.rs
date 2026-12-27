@@ -98,6 +98,19 @@ struct Log {
     error: bool,
 }
 
+enum ToolSetup {
+    Checking,
+    Idle,
+    Installing,
+    Failed(String),
+}
+
+impl ToolSetup {
+    fn pending(&self) -> bool {
+        matches!(self, Self::Checking | Self::Installing)
+    }
+}
+
 pub struct VectraApp {
     mcp: Option<crate::mcp::Endpoint>,
     mcp_preview: Option<(u64, crate::mcp::Call)>,
@@ -113,6 +126,7 @@ pub struct VectraApp {
     remote_permissions: crate::automation::Permissions,
     bridge: Bridge,
     tools: Tools,
+    tool_setup: ToolSetup,
     devices: Vec<Device>,
     selected: Option<String>,
     active: Option<Active>,
@@ -300,6 +314,11 @@ impl VectraApp {
             mcp_setup_info: None,
             remote_permissions: crate::automation::Permissions::default(),
             bridge,
+            tool_setup: if tools.ready() {
+                ToolSetup::Idle
+            } else {
+                ToolSetup::Checking
+            },
             tools,
             devices: Vec::new(),
             selected: None,
@@ -417,7 +436,21 @@ impl VectraApp {
                 continue;
             }
             match event {
+                Event::ToolsInstalled(result) => match result {
+                    Ok(tools) => {
+                        self.tools = tools;
+                        self.tool_setup = ToolSetup::Idle;
+                        self.report("ADB e scrcpy verificados. Buscando aparelhos…", false);
+                    }
+                    Err(error) => {
+                        self.log(&error, true);
+                        self.tool_setup = ToolSetup::Failed(error);
+                    }
+                },
                 Event::Devices(devices, tools) => {
+                    if matches!(self.tool_setup, ToolSetup::Checking) || tools.ready() {
+                        self.tool_setup = ToolSetup::Idle;
+                    }
                     self.devices = devices;
                     self.tools = tools;
                     if let Some((serial, deadline)) = &self.pending_network_selection {
@@ -1681,6 +1714,21 @@ impl VectraApp {
                     );
                 });
                 ui.label(RichText::new(&active.device.model).size(12.5).strong());
+                if let Some(deadline) = active.deadline {
+                    let left = deadline.saturating_duration_since(Instant::now()).as_secs();
+                    ui.label(
+                        RichText::new(format!("Encerra em {:02}:{:02}", left / 60, left % 60))
+                            .size(12.0)
+                            .color(if left <= 60 { AMBER } else { CYAN }),
+                    );
+                }
+                if !active.read_only && self.options.screen_off {
+                    ui.label(
+                        RichText::new("Pedido para apagar a tela enviado · confira no aparelho")
+                            .size(11.5)
+                            .color(AMBER),
+                    );
+                }
                 if self.options.show_fps {
                     ui.horizontal_wrapped(|ui| {
                         let text = self
@@ -1705,16 +1753,19 @@ impl VectraApp {
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled_ui(!cooling && !self.busy && !self.network_busy, |ui| {
-                        vec_button(
-                            ui,
-                            VecIcon::Search,
-                            "Buscar",
-                            MINT,
-                            false,
-                            Vec2::new(half, 34.0),
-                        )
-                    })
+                    .add_enabled_ui(
+                        !cooling && !self.busy && !self.network_busy && !self.tool_setup.pending(),
+                        |ui| {
+                            vec_button(
+                                ui,
+                                VecIcon::Search,
+                                "Buscar",
+                                MINT,
+                                false,
+                                Vec2::new(half, 34.0),
+                            )
+                        },
+                    )
                     .inner
                     .clicked()
                 {
@@ -1754,15 +1805,10 @@ impl VectraApp {
             ui.add_space(10.0);
         } else if !self.tools.ready() {
             card(ui, |ui| {
-                section_heading(ui, VecIcon::Alert, "FERRAMENTAS AUSENTES", AMBER);
-                ui.label(
-                    RichText::new("ADB e scrcpy não foram encontrados. Abra Configuração para preparar a conexão.")
-                        .color(MUTED)
-                        .size(12.0),
-                );
-                if ui.button("Abrir configuração").clicked() {
-                    self.navigate_to(Page::Settings);
+                if !self.tool_setup.pending() {
+                    section_heading(ui, VecIcon::Alert, "FERRAMENTAS AUSENTES", AMBER);
                 }
+                self.tool_setup_controls(ui, true);
             });
             ui.add_space(10.0);
         } else if self
@@ -1818,6 +1864,7 @@ impl VectraApp {
             });
             if self.active.as_ref().is_some_and(|a| !a.read_only) {
                 ui.add_space(6.0);
+                ui.label(RichText::new("Com o vídeo em foco, Alt esquerdo + O apaga a tela física. Alt esquerdo + Shift + O acende.").size(11.5).color(MUTED));
                 if vec_button(
                     ui,
                     VecIcon::Keyboard,
@@ -2934,19 +2981,24 @@ impl VectraApp {
                             .inner_margin(12)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width().max(120.0));
+                                let previous = self.options.clone();
                                 ui.checkbox(&mut self.options.read_only, "Somente visualizar (sem controle ou transferência de arquivos)");
-                                ui.add_enabled_ui(!self.options.read_only, |ui| {
+                                if !self.options.read_only {
                                     input_mode_picker(ui, &mut self.options.input_mode);
                                     if self.options.input_mode == InputMode::Hid {
                                         ui.label(RichText::new("Clique na imagem para usar mouse e teclado. Alt esquerdo ou Ctrl+Alt+F8 libera o cursor. UHID depende do aparelho; não concede permissões de toque.").size(12.0).color(MINT));
                                     }
                                     ui.checkbox(&mut self.options.clipboard, "Permitir sincronização automática da área de transferência");
-                                    power_options(ui, &mut self.options);
-                                });
+                                }
+                                pc_only_shortcut(ui, &mut self.options);
+                                power_options(ui, &mut self.options);
                                 self.mcp_permissions_ui(ui);
                                 session_timer_picker(ui, &mut self.options);
                                 ui.checkbox(&mut self.options.audio, "Permitir transmissão de áudio, se disponível");
-                                ui.label(RichText::new(format!("Vídeo: {} · {} · {}b/s · {} · {}", self.options.codec.label(), self.options.quality.label(), self.options.bitrate(), self.options.frame_rate.label(), self.options.video_buffer.label())).color(MUTED).size(12.0));
+                                video_summary(ui, &self.options);
+                                if self.options != previous {
+                                    self.consent_limits = false;
+                                }
                             });
                         ui.add_space(6.0);
                         ui.label(RichText::new("Copiar/colar manualmente ainda transfere texto no modo controle. Encerrar a sessão não revoga confiança USB, pareamento sem fio ou ADB TCP/IP no Android.").color(MUTED).size(12.0));
@@ -3289,7 +3341,7 @@ fn session_timer_picker(ui: &mut egui::Ui, options: &mut SessionOptions) {
         .selected_text(label)
         .show_ui(ui, |ui| {
             ui.selectable_value(&mut options.session_limit, None, "Sem temporizador");
-            for minutes in [5u64, 15, 30, 60, 120] {
+            for minutes in [2u64, 5, 10, 15, 30, 60, 120] {
                 ui.selectable_value(
                     &mut options.session_limit,
                     Some(Duration::from_secs(minutes * 60)),
@@ -3300,7 +3352,38 @@ fn session_timer_picker(ui: &mut egui::Ui, options: &mut SessionOptions) {
     ui.label(RichText::new("O prazo começa ao iniciar o scrcpy. Encerra apenas a sessão local; ações já enviadas podem terminar e a confiança ADB permanece. Operações em andamento podem atrasar o encerramento alguns segundos.").size(11.0).color(MUTED));
 }
 
+fn pc_only_shortcut(ui: &mut egui::Ui, options: &mut SessionOptions) {
+    if options.read_only {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if pill_choice(
+            ui,
+            "Poupar bateria · só no PC",
+            options.pc_only_prepared(),
+            CYAN,
+        )
+        .clicked()
+        {
+            options.prepare_pc_only();
+            ui.ctx().request_repaint();
+        }
+        if (options.screen_off || options.no_power_on || options.stay_awake)
+            && ui.button("Restaurar energia padrão").clicked()
+        {
+            options.screen_off = false;
+            options.no_power_on = false;
+            options.stay_awake = false;
+        }
+    });
+    ui.label(RichText::new("Usa Mínimo e H.264, desativa o áudio e pede para apagar a tela física. Não pede para acordar o Android nem o mantém acordado.").size(12.0).color(MUTED));
+}
+
 fn power_options(ui: &mut egui::Ui, options: &mut SessionOptions) {
+    if options.read_only {
+        ui.label(RichText::new("Somente visualizar bloqueia controles de energia e sincronização da área de transferência. O app não solicita que o aparelho acorde.").size(12.0).color(MUTED));
+        return;
+    }
     ui.checkbox(
         &mut options.stay_awake,
         "Manter Android acordado enquanto estiver carregando",
@@ -3313,7 +3396,37 @@ fn power_options(ui: &mut egui::Ui, options: &mut SessionOptions) {
         &mut options.no_power_on,
         "Não solicitar que o Android acorde ao conectar",
     );
-    ui.label(RichText::new("Opções explícitas de energia para esta sessão de controle. Manter acordado só atua conectado a uma fonte de energia e altera uma preferência temporária que o scrcpy tenta restaurar ao sair. Apagar tela física preserva o vídeo quando o aparelho permite; use o botão físico de energia para acendê-la. Não desbloqueia nem ignora políticas do Android.").size(11.0).color(AMBER));
+    if options.stay_awake {
+        ui.label(RichText::new("Durante a carga, o scrcpy altera temporariamente uma preferência e tenta restaurá-la ao sair.").size(12.0).color(AMBER));
+    }
+    if options.screen_off || options.no_power_on {
+        ui.label(RichText::new("O Android pode bloquear, acender a tela ou interromper o vídeo. Se já estiver em repouso, talvez seja preciso acordá-lo manualmente. A opção não desbloqueia o celular.").size(12.0).color(AMBER));
+    }
+}
+
+fn video_summary(ui: &mut egui::Ui, options: &SessionOptions) {
+    let duration = options.session_limit.unwrap_or(Duration::from_secs(60));
+    let estimate = format!("{:.1}", options.video_budget_mb(duration)).replace('.', ",");
+    let period = if options.session_limit.is_some() {
+        format!("em {} min", duration.as_secs() / 60)
+    } else {
+        "por minuto".to_owned()
+    };
+    ui.label(
+        RichText::new(format!(
+            "Vídeo solicitado · {} · até {} px · {} FPS · {} Mb/s · {}",
+            options.codec.label(),
+            options.quality.settings().0,
+            options.frame_rate.fps(),
+            options.target_mbps(),
+            options.video_buffer.label()
+        ))
+        .size(12.0)
+        .color(CYAN),
+    );
+    ui.label(RichText::new(format!(
+        "Cerca de {estimate} MB de vídeo {period} na taxa escolhida. O tráfego real varia e pode incluir áudio e outros dados."
+    )).size(11.5).color(MUTED));
 }
 
 fn session_footer_label(active: Option<&Active>, input_focused: bool) -> &'static str {
@@ -3328,6 +3441,63 @@ fn session_footer_label(active: Option<&Active>, input_focused: bool) -> &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_tools_wait_for_discovery_and_an_explicit_click() {
+        let ctx = egui::Context::default();
+        let fixture = crate::test_support::Fixture::new();
+        // O worker já tem as ferramentas simuladas e recusa uma instalação tardia.
+        let bridge = Bridge::with_tools(fixture.tools());
+        let mut app = VectraApp::create(&ctx, bridge, Tools::default());
+        let draw = |app: &mut VectraApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(302.0, 780.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.connection_panel(ui, false));
+                },
+            )
+            .shapes
+            .into_iter()
+            .filter_map(|s| {
+                if let egui::epaint::Shape::Text(t) = s.shape {
+                    Some((
+                        t.galley.text().to_owned(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+        };
+        let pending = draw(&mut app, vec![]);
+        assert!(pending.contains_key("Verificando ADB e scrcpy…"));
+        assert!(!pending.contains_key("FERRAMENTAS AUSENTES"));
+        app.tool_setup = ToolSetup::Idle;
+        let idle = draw(&mut app, vec![]);
+        let button = idle["Instalar / Baixar\nautomaticamente"];
+        let settings = idle["Abrir\nconfiguração"];
+        assert!(button.right() < settings.left() && settings.right() <= 302.0);
+        assert!((button.center().y - settings.center().y).abs() < 2.0);
+        assert!(matches!(app.tool_setup, ToolSetup::Idle));
+        let pos = button.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut app, vec![egui::Event::PointerMoved(pos), click(true)]);
+        draw(&mut app, vec![click(false)]);
+        assert!(matches!(app.tool_setup, ToolSetup::Installing));
+        assert!(!app.can_reload());
+        assert!(!draw(&mut app, vec![]).contains_key("Instalar / Baixar\nautomaticamente"));
+        assert!(app.active.is_none() && !app.consent);
+    }
 
     #[test]
     fn pages_render_without_a_device_and_teardown_clears_pending_ui_actions() {
@@ -3934,6 +4104,17 @@ mod tests {
             }
         };
 
+        app.tools = Tools::default();
+        app.tool_setup = ToolSetup::Failed(
+            "Falha no download. Confira a conexão com o GitHub e tente novamente.".into(),
+        );
+        for page in [Page::Mirror, Page::Settings] {
+            app.page = page;
+            audit("missing_tools", Vec2::new(1080.0, 720.0), false, &mut app);
+        }
+        app.tools = fixture.tools();
+        app.tool_setup = ToolSetup::Idle;
+        app.page = Page::Mirror;
         app.devices.push(Device {
             serial: "USB-S24U-LONG-SERIAL-0001".into(),
             model: "Samsung Galaxy S24 Ultra".into(),

@@ -170,17 +170,35 @@ impl VectraApp {
                 }
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Consulte o IP PAN nas propriedades da rede. O perfil Econômico reduz a resolução e os FPS da próxima sessão. Para poupar mais banda, confira a opção de áudio em Configuração.")
+                    RichText::new("Consulte o IP PAN nas propriedades da rede. Se o vídeo travar, reduza a taxa da próxima sessão. Para poupar mais banda, desative o áudio em Configuração.")
                         .size(12.0)
                         .color(MUTED),
                 );
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Aplicar perfil Econômico"))
-                    .clicked()
-                {
-                    VideoPreset::Economy.apply(&mut self.options);
-                    self.report("Perfil Econômico aplicado à próxima sessão: 720 px, 30 FPS e buffer imediato.", false);
-                }
+                ui.horizontal_wrapped(|ui| {
+                    for (preset, label) in [
+                        (VideoPreset::Minimum, "Mínimo · 1 Mb/s"),
+                        (VideoPreset::Economy, "Econômico · 2 Mb/s"),
+                    ] {
+                        if ui
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(label).selected(preset.matches(&self.options)),
+                            )
+                            .clicked()
+                        {
+                            preset.apply(&mut self.options);
+                            self.report(
+                                format!(
+                                    "Próxima sessão · {} · {} px · {} FPS.",
+                                    preset.label(),
+                                    self.options.quality.settings().0,
+                                    self.options.frame_rate.fps()
+                                ),
+                                false,
+                            );
+                        }
+                    }
+                });
                 ui.hyperlink_to(
                     "Guia Microsoft para conectar a uma rede PAN",
                     "https://support.microsoft.com/en-us/windows/hardware/bluetooth/connect-to-a-bluetooth-network-in-windows",

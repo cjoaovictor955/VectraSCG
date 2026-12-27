@@ -155,6 +155,12 @@ fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|(name, value)| (name == key).then(|| value.trim()))
 }
 fn parse_battery(text: &str, info: &mut Overview) {
+    if value(text, "present") == Some("false") {
+        info.battery = None;
+        info.charging = None;
+        info.temperature = None;
+        return;
+    }
     let level = value(text, "level").and_then(|v| v.parse::<f32>().ok());
     let scale = value(text, "scale").and_then(|v| v.parse::<f32>().ok());
     info.battery = level
@@ -328,6 +334,19 @@ pub fn check_activity_result(output: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn absent_battery_does_not_report_empty_charge_or_zero_temperature() {
+        let mut info = Overview::default();
+        parse_battery(
+            "present: false\nlevel: 0\nscale: 100\nstatus: 3\ntemperature: 0",
+            &mut info,
+        );
+        assert_eq!(
+            (info.battery, info.charging, info.temperature),
+            (None, None, None)
+        );
+    }
+
     #[test]
     fn parsers_reject_fake_values_and_keep_unknown_as_unknown() {
         let mut info = Overview::default();

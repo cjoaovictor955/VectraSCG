@@ -3,7 +3,7 @@ use crate::fs_support::is_link;
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
-const MANIFEST: &str = include_str!("../scripts/scrcpy-5.0.1.sha256");
+pub(crate) const MANIFEST: &str = include_str!("../scripts/scrcpy-5.0.1.sha256");
 
 fn matches_file(path: &Path, expected: &str) -> std::io::Result<bool> {
     let meta = fs::symlink_metadata(path)?;

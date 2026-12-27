@@ -1,5 +1,23 @@
 use super::*;
 
+const LOW_BATTERY_PERCENT: f32 = 20.0;
+
+// Limiares de orientação local para a última leitura, sem monitoramento contínuo.
+fn resource_tips(info: &Overview) -> impl Iterator<Item = &'static str> {
+    [
+        (info.battery.is_some_and(|p| p < LOW_BATTERY_PERCENT) && info.charging != Some(true))
+            .then_some("Bateria baixa. Priorize as tarefas essenciais e encerre a sessão ao terminar."),
+        info.ram
+            .is_some_and(|(available, _)| available < 512 * 1024 * 1024)
+            .then_some("Pouca RAM disponível. Se houver travamentos, teste o perfil Mínimo na próxima sessão."),
+        info.storage
+            .is_some_and(|(available, _)| available < 1024 * 1024 * 1024)
+            .then_some("Pouco espaço livre. Confira o tamanho do lote antes de enviar arquivos."),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 impl VectraApp {
     fn frame_monitor(&self, ui: &mut egui::Ui) {
         card(ui, |ui| {
@@ -26,7 +44,12 @@ impl VectraApp {
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 8, ELEVATED);
             let plot = rect.shrink(7.0);
-            let scale = samples.iter().map(|s| s.fps).max().unwrap_or(0).max(60) as f32;
+            let scale = samples
+                .iter()
+                .map(|s| s.fps)
+                .max()
+                .unwrap_or(0)
+                .max(u32::from(self.options.frame_rate.fps())) as f32;
             let step = plot.width() / FrameHistory::CAPACITY as f32;
             painter.hline(plot.x_range(), plot.center().y, Stroke::new(1.0_f32, LINE));
             for (index, sample) in samples.iter().rev().enumerate() {
@@ -183,7 +206,7 @@ impl VectraApp {
                             section_heading(ui, VecIcon::Battery, "ENERGIA", MINT);
                             ui.add_space(4.0);
                             if let Some(percent) = info.battery {
-                                let bat_color = if percent < 20.0 {
+                                let bat_color = if percent < LOW_BATTERY_PERCENT {
                                     RED
                                 } else if percent < 40.0 {
                                     AMBER
@@ -284,6 +307,14 @@ impl VectraApp {
                         .color(MUTED)
                         .size(12.0),
                 );
+                let mut tips = resource_tips(info).peekable();
+                if tips.peek().is_some() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Sugestões da última consulta").strong());
+                    for tip in tips {
+                        ui.label(RichText::new(tip).size(12.5).color(AMBER));
+                    }
+                }
                 for warning in &info.warnings {
                     ui.add_space(4.0);
                     ui.colored_label(AMBER, warning);
@@ -562,5 +593,38 @@ impl VectraApp {
                 self.input(DeviceCommand::Launch(app));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_sufficient_readings_give_no_tips() {
+        assert_eq!(resource_tips(&Overview::default()).count(), 0);
+        let info = Overview {
+            battery: Some(20.0),
+            ram: Some((512 << 20, 2 << 30)),
+            storage: Some((1 << 30, 16 << 30)),
+            ..Default::default()
+        };
+        assert_eq!(resource_tips(&info).count(), 0);
+    }
+
+    #[test]
+    fn low_readings_combine_and_charging_suppresses_only_the_battery_tip() {
+        let mut info = Overview {
+            battery: Some(15.0),
+            ram: Some((300 << 20, 2 << 30)),
+            storage: Some((0, 16 << 30)),
+            ..Default::default()
+        };
+        assert_eq!(resource_tips(&info).count(), 3);
+        info.charging = Some(true);
+        let tips = resource_tips(&info).collect::<Vec<_>>();
+        assert_eq!(tips.len(), 2);
+        assert!(tips.iter().any(|tip| tip.contains("Mínimo")));
+        assert!(tips.iter().any(|tip| tip.contains("lote")));
     }
 }

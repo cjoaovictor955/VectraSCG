@@ -13,12 +13,23 @@ VectraSCG is a portable Rust desktop application built with egui, ADB and scrcpy
 ## Get started
 
 1. Download the **Windows x64 ZIP** and its matching `.sha256` file from [Releases](https://github.com/cjoaovictor955/VectraSCG/releases). GitHub's automatic source archives contain code only.
-2. Verify the ZIP before opening it. In PowerShell, run `Get-FileHash -Algorithm SHA256 .\VectraSCG-0.13.1-windows-x64.zip` in your download folder. Compare all 64 characters with the published checksum. Stop if they differ. This build is unsigned.
+2. Verify the ZIP before opening it. In PowerShell, run `Get-FileHash -Algorithm SHA256 .\VectraSCG-0.14.0-windows-x64.zip` in your download folder. Compare all 64 characters with the published checksum. Stop if they differ. This build is unsigned.
 3. Extract the entire ZIP into a new folder. Keep the `tools` folder next to `VectraSCG.exe`. Run the app as a standard Windows user.
 4. For USB, enable **USB debugging** on an Android device you own or may administer. Use a data cable, unlock the phone and approve the computer on Android. For wireless debugging, open **Conexões** and pair on a private network. The pairing and connection ports can differ.
 5. Select the device, review **Autorizar e conectar** and choose the permissions you need. Start with **Somente visualizar** for a read-only session. Closing the session ends app control. Revoke the PC separately in Android's developer settings when appropriate.
 
+**Missing tools in 0.13.2 or later?** In the main Windows app, choose **Instalar / Baixar automaticamente** under **Ferramentas ausentes** or in **Configuração**. Windows PowerShell downloads the official scrcpy 5.0.1 x64 bundle, including ADB. The app checks the archive and files, installs them in `tools/scrcpy` beside the executable and rescans for devices. Downloading requires a click and a writable app folder. Android authorization is still required.
+
+If the folder contains unverified files, preserve it and extract the full portable ZIP in a clean folder. Use the same fallback if PowerShell is restricted. A custom `VECTRA_TOOL_DIR` takes precedence. The MCP preview cannot start the installer.
+
 > **Need your mouse back?** Press **Ctrl + Alt + F8**. In physical mouse mode, tapping left Alt also toggles capture.
+
+## Using a low-end phone or a damaged display
+
+- Choose **Mínimo** in **Configuração** for a 480 px longest edge, 15 FPS and a 1 Mb/s target. For static text, **Leitura** keeps 720 px at 5 FPS and 2 Mb/s. Estimated video traffic assumes the selected bitrate throughout the session. Actual usage varies.
+- In a control session, **Poupar bateria · só no PC** selects Mínimo and H.264, disables audio and stay-awake, skips the wake request and asks Android to turn off the physical display. **Restaurar energia padrão** resets only the three power options. Review the settings and authorize the session.
+- With the mirror focused, press **Left Alt + O** to turn off the phone display or **Left Alt + Shift + O** to turn it on. Device policies can still wake, lock or suspend the phone. A sleeping device may require a manual wake. View-only mode blocks power controls.
+- **Central do Android → Atualizar informações** checks available RAM, storage and battery on demand. Low readings show suggestions. Nothing changes automatically.
 
 ## Everyday controls
 
@@ -39,7 +50,7 @@ The phone must boot and allow an authorized ADB connection. An already trusted c
 
 - Each session requires local approval. Audio and automatic clipboard synchronization start disabled.
 - The optional **AI center** can send prompts and approved results to a provider you choose. Check the endpoint and possible costs first. Changing the provider clears the previous credentials and draft. [AI guide in Portuguese](IA.md)
-- The public ZIP omits the developer MCP executable. Building the developer edition gives trusted local clients access to source files and Cargo inside an explicit workspace. Cargo can run code with your privileges. Android access requires separate approval. [Developer guide in Portuguese](https://github.com/cjoaovictor955/VectraSCG/blob/main/MCP.md)
+- The public ZIP omits the developer MCP executable. Its 26 tools include paginated workspace browsing and line-range reads with optional revision checks. Building the developer edition gives trusted local clients access to source files and Cargo inside an explicit workspace. Cargo can run code with your privileges. Android access requires separate approval. [Developer guide in Portuguese](https://github.com/cjoaovictor955/VectraSCG/blob/main/MCP.md)
 
 ## Build on Windows
 
@@ -61,7 +72,7 @@ To build a portable ZIP, run `.\scripts\Build-Portable.ps1`. Add `-Developer` on
 | Path | Purpose |
 | --- | --- |
 | `src/app.rs`, `src/app/` | Native UI, consent, device and transfer panels |
-| `src/bridge.rs`, `src/process.rs`, `src/tool_integrity.rs` | Session lifecycle, child processes and tool verification |
+| `src/bridge.rs`, `src/process.rs`, `src/tool_integrity.rs`, `src/tool_install.rs` | Session lifecycle, child processes and tool verification |
 | `src/input.rs`, `src/native.rs`, `src/video.rs` | Keyboard and mouse control, embedded video and frame samples |
 | `src/ai.rs`, `src/mcp.rs`, `src/supervisor.rs` | Optional AI providers and the separate developer server |
 | `tests/fixtures/`, `scripts/`, `docs/` | Simulated Android tools, release scripts and the static website |

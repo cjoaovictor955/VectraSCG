@@ -2,6 +2,15 @@
 
 SCG significa **Security Control Gateway**. Você escolhe quais recursos o PC pode usar em cada sessão Android.
 
+## Celular limitado ou com tela danificada · 0.14.0
+
+1. Em **Configuração**, escolha **Mínimo** para reduzir o trabalho solicitado ao codificador. Para ler texto com mais detalhe e pouca animação, experimente **Leitura**. O cálculo em MB usa a taxa alvo de vídeo multiplicada pela duração. Serve de referência, sem medir o tráfego real ou o consumo de energia.
+2. Para espelhar com o painel físico apagado, selecione **Poupar bateria · só no PC** em Configuração ou na autorização de controle. Esse botão aplica Mínimo e H.264, desativa o áudio, desmarca manter acordado, solicita apagar a tela física e evita o pedido inicial para acordar. **Restaurar energia padrão** desmarca somente as três opções de energia. Se mudar uma opção após aceitar os limites, confira e confirme de novo.
+3. Com o vídeo em foco, use **Alt esquerdo + O** para apagar a tela física ou **Alt esquerdo + Shift + O** para acendê-la. O aparelho pode bloquear ou suspender o vídeo. Se estiver dormindo, pode ser necessário acordá-lo e autorizar o PC no próprio Android. Se a tela nunca puder acender, não dependa disso como garantia. **Somente visualizar** preserva o bloqueio dos comandos de energia.
+4. Na **Central do Android**, clique em **Atualizar informações**. A última consulta pode sugerir ações para bateria abaixo de 20% sem carregamento confirmado, menos de 512 MiB de RAM disponível ou menos de 1 GiB de armazenamento livre. São orientações locais, sem ajustes automáticos.
+
+O MCP de desenvolvimento agora tem 26 ferramentas, com listagem de árvore e leitura por intervalo. Veja [MCP.md](https://github.com/cjoaovictor955/VectraSCG/blob/main/MCP.md).
+
 ## Segurança da versão 0.13.1
 
 No Windows, mantenha a distribuição oficial scrcpy 5.0.1 x64 completa em uma pasta exclusiva. O aplicativo confere o manifesto SHA-256 em segundo plano na descoberta, na atualização manual sem sessão e antes da conexão. Se houver divergências, restaure a distribuição em uma pasta limpa. O console aceita somente uma linha. Encerrar uma sessão remove o comando pendente e, quando a IA tinha acesso ao Android, seu rascunho. Trocar a chave ou o destino da API também limpa o rascunho.
@@ -62,7 +71,7 @@ Chave e conversa ficam apenas em memória. Envio optativo, escopos separados e a
 - Configuração e Histórico permitem copiar um diagnóstico técnico por lista permitida, sem serial, IP, caminhos, nomes de apps/arquivos ou logs brutos. O Histórico ganhou busca e filtro Somente erros.
 - Transferências ganhou resumo dos registros retidos e filtros Todos, Em andamento, Concluídos e Falhas/cancelados. Contagens refletem arquivos concluídos, não bytes estimados do arquivo em andamento. Limpar histórico continua sem apagar arquivos.
 - Atalhos locais: Ctrl+1 Espelhamento, Ctrl+2 Central, Ctrl+3 Transferências, Ctrl+4 Conexões, Ctrl+5 Ações, Ctrl+6 Configuração, Ctrl+7 Tela quebrada, Ctrl+8 Privacidade, Ctrl+Shift+H Histórico e F1 ajuda. Não atuam no modo compacto nem por cima de consentimento/modais; foco SDL/atalhos Android permanecem próprios.
-- MCP: vectra_dev_diagnostics retorna o mesmo resumo; vectra_dev_search busca texto literal em um arquivo permitido (até 2 MiB, query até 256 bytes, até 50 linhas/240 caracteres por linha, números de linha e SHA-256). case_sensitive começa false. Respeita cancelamento, exclusões e recusa de links. São 24 ferramentas; preview page:history abre o histórico.
+- MCP: vectra_dev_diagnostics retorna o mesmo resumo; vectra_dev_search busca texto literal em um arquivo permitido (até 2 MiB, query até 256 bytes, até 50 linhas/240 caracteres por linha, números de linha e SHA-256). case_sensitive começa false. Respeita cancelamento, exclusões e recusa de links. Na versão 0.10.0 havia 24 ferramentas. O preview `page:history` abre o histórico.
 - Supervisor novo notifica tools/list_changed também na recarga explícita e registra falhas dessa ação em last_error. A instância do supervisor que já estava carregada conserva seu código até o cliente recarregar a conexão; a UI/worker recarrega automaticamente.
 
 
@@ -81,6 +90,10 @@ Aplicativo desktop escrito em **Rust**, para visualizar e controlar um **Android
 ## Executar
 
 Na edição portátil, extraia **toda** a pasta do ZIP e abra `VectraSCG.exe`. Mantenha `tools/scrcpy` junto do executável. Não é necessário instalar Rust para usar o pacote.
+
+**Faltam ferramentas?** A partir da versão 0.13.2, clique em **Instalar / Baixar automaticamente** no cartão **Ferramentas ausentes** ou em **Configuração**. O Windows PowerShell baixa o pacote oficial do scrcpy com ADB. Após verificar o ZIP e os arquivos, o VectraSCG instala em `tools/scrcpy` ao lado do executável e busca os aparelhos novamente. A autorização do Android continua necessária.
+
+Use uma pasta com permissão de escrita. Se houver arquivos não verificados, preserve a pasta antiga e extraia o ZIP portátil completo em uma pasta limpa. Essa alternativa também funciona com o PowerShell bloqueado. Um caminho personalizado em `VECTRA_TOOL_DIR` tem prioridade. O botão fica desativado na prévia MCP.
 
 1. Use um cabo USB **de dados** com o Android iniciado.
 2. No Android, ative **Opções do desenvolvedor > Depuração USB**.
@@ -165,10 +178,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-Mcp.ps1
 - **Central do Android:** informações de sistema, bateria/temperatura, RAM e armazenamento sob demanda; busca de atividades do lançador, abertura de apps e cópia do identificador.
 - **Mídia:** reproduzir/pausar, próxima/anterior, parar e mudo, além do volume.
 - Dez atalhos para telas de configuração do Android, sem alterar preferências automaticamente.
-- Quatro perfis rápidos de vídeo, temporizador de sessão e opções explícitas de energia.
+- Seis perfis rápidos de vídeo, temporizador de sessão e opções explícitas de energia.
 - **Só tela:** janela compacta, sem a moldura decorativa, para usar ao lado dos outros programas. Inclui fixação sobre outras janelas, tela cheia e tamanhos Pequeno/Médio/Grande.
 - **Transferências:** cópia de arquivos e pastas para Downloads, Imagens ou Documentos, com fila, progresso por arquivos concluídos, cancelamento e histórico temporário da sessão.
-- Espelhamento por USB e rede, com limite de 30/60/90/120 FPS, resolução e bitrate configuráveis. O padrão continua 60 FPS; o valor solicitado depende do encoder, tela e rede. Bluetooth PAN tem limitações de banda.
+- Espelhamento por USB e rede, com limite de 5/15/30/60/90/120 FPS, resolução e bitrate configuráveis. O padrão continua 60 FPS; o valor solicitado depende do encoder, tela e rede. Bluetooth PAN tem limitações de banda.
 - Suavização de rede configurável: 0, 50 ou 100 ms. Valores maiores toleram oscilação, ao custo de atraso adicional.
 - Botões Usar teclado e Liberar mouse, indicação do destino do teclado e atalho de saída Ctrl+Alt+F8.
 - Pareamento Wi-Fi Android 11+ por código enviado pelo stdin do ADB, sem aparecer na linha de comando ou histórico.
@@ -197,6 +210,8 @@ Em **Configuração**, escolha um perfil para a próxima sessão. Cada perfil re
 
 | Perfil | Lado maior solicitado | Taxa de vídeo | Limite de FPS | Buffer |
 |---|---|---|---|---|
+| Mínimo | 480 px | 1 Mb/s | 15 | 0 ms |
+| Leitura | 720 px | 2 Mb/s | 5 | 0 ms |
 | Econômico | 720 px | 2 Mb/s | 30 | 0 ms |
 | Equilibrado | 1080 px | 8 Mb/s | 60 | 0 ms |
 | Mais detalhe | 1440 px | 16 Mb/s | 60 | 0 ms |
@@ -204,7 +219,7 @@ Em **Configuração**, escolha um perfil para a próxima sessão. Cada perfil re
 
 Não há garantia de FPS ou ganho de desempenho. Você pode ajustar os valores manualmente depois de escolher o perfil.
 
-**Encerrar automaticamente esta sessão** oferece 5/15/30/60/120 minutos, ou sem temporizador (padrão). O prazo começa ao iniciar o scrcpy e é aplicado pelo worker, mesmo fora da Central. A Central mostra a contagem restante. Consultas são canceláveis e comandos novos são recusados após o prazo. I/O em andamento pode atrasar alguns segundos o encerramento; não é uma revogação de segurança com prazo rígido. Ações já enviadas podem terminar; confiança RSA/pareamento ADB permanecem no Android.
+**Encerrar automaticamente esta sessão** oferece 2/5/10/15/30/60/120 minutos, ou sem temporizador (padrão). O prazo começa ao iniciar o scrcpy e é aplicado pelo worker, mesmo fora da Central. O painel de conexão e a Central mostram o tempo restante. Consultas são canceláveis e comandos novos são recusados após o prazo. I/O em andamento pode atrasar alguns segundos o encerramento; não é uma revogação de segurança com prazo rígido. Ações já enviadas podem terminar; confiança RSA/pareamento ADB permanecem no Android.
 
 As opções de energia ficam desligadas inicialmente, exigem controle e aparecem no consentimento da sessão:
 
@@ -260,11 +275,11 @@ O console **não executa shell arbitrário**. Coordenadas: 0–65535; duração:
 Requisitos: Rust estável (mínimo 1.88), PowerShell e um toolchain/linker Windows compatível. Pode-se usar o toolchain Rust GNU ou o MSVC com Visual Studio Build Tools. O projeto não requer Node, Python ou servidor web.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/Install-Tools.ps1
+.\scripts\Install-Tools.ps1
 cargo run --locked
 ```
 
-O instalador baixa **scrcpy 5.0.1 Windows x64** do repositório oficial, verifica o SHA-256 fixado e extrai ADB, servidor Android, bibliotecas e licenças. Não instala drivers nem concede permissões. Downloads só ocorrem quando o script é executado; o aplicativo não baixa nada.
+O instalador baixa **scrcpy 5.0.1 Windows x64** do repositório oficial, verifica o SHA-256 fixado e extrai ADB, servidor Android, bibliotecas e licenças. Não instala drivers nem concede permissões. O aplicativo só inicia esse download quando você clica no botão.
 
 Para apontar outra cópia da mesma distribuição oficial, configure `VECTRA_TOOL_DIR` com o caminho absoluto da pasta exclusiva. O primeiro diretório candidato precisa conter tudo. Não há combinação de ferramentas de pastas diferentes. O transporte é conferido novamente por `adb get-devpath` e o estado autorizado por `adb get-state` antes do espelhamento. Dispositivos de rede, inclusive mDNS conhecidos pelo ADB, aparecem na lista. Emuladores não fazem parte desta versão.
 
@@ -298,7 +313,7 @@ Em Configuração, escolha o limite de FPS e o buffer para a próxima sessão. *
 
 ## Qualidade e estabilidade na versão 0.3.1
 
-Os perfis de 720, 1080 e 1440 pixels limitam o **lado maior** do vídeo; não representam 720p/1080p/1440p. O encoder pode ajustar as dimensões e reduzir a resolução se necessário. O aplicativo mostra o tamanho recebido e ajusta a moldura para preservar a proporção. Não cria detalhe acima da resolução do Android. Esse comportamento de tamanho segue a [documentação do scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/video.md#size). Se outra versão não informar dimensões num formato reconhecido, a opção manual de moldura permanece disponível. A rotação aplicada apenas por atalhos no cliente scrcpy pode exigir voltar à orientação original; a adaptação automática acompanha as dimensões recebidas do Android.
+Os perfis de 480, 720, 1080 e 1440 pixels limitam o **lado maior** do vídeo; não representam 720p/1080p/1440p. O encoder pode ajustar as dimensões e reduzir a resolução se necessário. O aplicativo mostra o tamanho recebido e ajusta a moldura para preservar a proporção. Não cria detalhe acima da resolução do Android. Esse comportamento de tamanho segue a [documentação do scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/video.md#size). Se outra versão não informar dimensões num formato reconhecido, a opção manual de moldura permanece disponível. A rotação aplicada apenas por atalhos no cliente scrcpy pode exigir voltar à orientação original; a adaptação automática acompanha as dimensões recebidas do Android.
 
 Uma ausência na listagem ADB ou falha de descoberta agora exige confirmar o estado do **mesmo transporte selecionado** antes de encerrar uma sessão existente. Isso evita confundir descoberta temporariamente indisponível com autorização revogada. Um estado explicitamente não autorizado continua encerrando o controle; não há reconexão automática. Eventos de sessões anteriores são descartados pela interface, e atualizar a lista durante o uso não troca os executáveis da sessão.
 

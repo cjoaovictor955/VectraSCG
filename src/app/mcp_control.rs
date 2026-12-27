@@ -221,6 +221,7 @@ impl VectraApp {
             && !self.network_busy
             && !self.query_busy
             && self.mcp_setup.is_none()
+            && !matches!(self.tool_setup, ToolSetup::Installing)
             && self.mcp_preview.is_none()
             && !self.ai.blocks_reload()
     }

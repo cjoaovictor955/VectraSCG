@@ -165,7 +165,7 @@ impl Tools {
         Self::default()
     }
 
-    fn from_directory(dir: &Path) -> Option<Self> {
+    pub(crate) fn from_directory(dir: &Path) -> Option<Self> {
         if !dir.is_absolute() || (cfg!(windows) && !crate::tool_integrity::verified(dir)) {
             return None;
         }
@@ -186,24 +186,31 @@ impl Tools {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
+    Minimal,
     Light,
     Balanced,
     Sharp,
 }
 
 impl Quality {
+    pub fn video_budget_mb(self, rate: Option<u8>, duration: Duration) -> f32 {
+        f32::from(rate.unwrap_or_else(|| self.settings().1)) * duration.as_secs_f32() / 8.0
+    }
+
     pub fn label(self) -> &'static str {
         match self {
+            Self::Minimal => "Mínimo · até 480 px",
             Self::Light => "Leve · até 720 px",
             Self::Balanced => "Equilibrado · até 1080 px",
             Self::Sharp => "Nítido · até 1440 px",
         }
     }
-    fn settings(self) -> (&'static str, &'static str) {
+    pub fn settings(self) -> (u16, u8) {
         match self {
-            Self::Light => ("720", "2M"),
-            Self::Balanced => ("1080", "8M"),
-            Self::Sharp => ("1440", "16M"),
+            Self::Minimal => (480, 1),
+            Self::Light => (720, 2),
+            Self::Balanced => (1080, 8),
+            Self::Sharp => (1440, 16),
         }
     }
 }
@@ -230,7 +237,7 @@ impl VideoSize {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionOptions {
     pub mcp: Permissions,
     pub read_only: bool,
@@ -251,6 +258,8 @@ pub struct SessionOptions {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameRate {
+    Fps5,
+    Fps15,
     Fps30,
     #[default]
     Fps60,
@@ -260,13 +269,17 @@ pub enum FrameRate {
 
 #[derive(Clone, Copy, Debug)]
 pub enum VideoPreset {
+    Minimum,
+    Reading,
     Economy,
     Balanced,
     Detail,
     VariableNetwork,
 }
 impl VideoPreset {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
+        Self::Minimum,
+        Self::Reading,
         Self::Economy,
         Self::Balanced,
         Self::Detail,
@@ -274,6 +287,8 @@ impl VideoPreset {
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Minimum => "Mínimo",
+            Self::Reading => "Leitura",
             Self::Economy => "Econômico",
             Self::Balanced => "Equilibrado",
             Self::Detail => "Mais detalhe",
@@ -282,6 +297,8 @@ impl VideoPreset {
     }
     fn values(self) -> (Quality, FrameRate, VideoBuffer) {
         match self {
+            Self::Minimum => (Quality::Minimal, FrameRate::Fps15, VideoBuffer::Immediate),
+            Self::Reading => (Quality::Light, FrameRate::Fps5, VideoBuffer::Immediate),
             Self::Economy => (Quality::Light, FrameRate::Fps30, VideoBuffer::Immediate),
             Self::Balanced => (Quality::Balanced, FrameRate::Fps60, VideoBuffer::Immediate),
             Self::Detail => (Quality::Sharp, FrameRate::Fps60, VideoBuffer::Immediate),
@@ -302,18 +319,22 @@ impl VideoPreset {
 impl FrameRate {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Fps5 => "5 FPS · leitura",
+            Self::Fps15 => "15 FPS · mínimo",
             Self::Fps30 => "30 FPS · econômico",
             Self::Fps60 => "60 FPS · equilibrado",
             Self::Fps90 => "90 FPS",
             Self::Fps120 => "120 FPS",
         }
     }
-    fn argument(self) -> &'static str {
+    pub fn fps(self) -> u8 {
         match self {
-            Self::Fps30 => "--max-fps=30",
-            Self::Fps60 => "--max-fps=60",
-            Self::Fps90 => "--max-fps=90",
-            Self::Fps120 => "--max-fps=120",
+            Self::Fps5 => 5,
+            Self::Fps15 => 15,
+            Self::Fps30 => 30,
+            Self::Fps60 => 60,
+            Self::Fps90 => 90,
+            Self::Fps120 => 120,
         }
     }
 }
@@ -343,11 +364,39 @@ impl VideoBuffer {
 }
 
 impl SessionOptions {
+    pub fn target_mbps(&self) -> u8 {
+        self.bitrate_mbps
+            .unwrap_or_else(|| self.quality.settings().1)
+    }
+
     pub fn bitrate(&self) -> String {
-        self.bitrate_mbps.map_or_else(
-            || self.quality.settings().1.to_owned(),
-            |rate| format!("{rate}M"),
-        )
+        format!("{}M", self.target_mbps())
+    }
+
+    pub fn prepare_pc_only(&mut self) {
+        if self.read_only {
+            return;
+        }
+        VideoPreset::Minimum.apply(self);
+        self.codec = Codec::H264;
+        self.audio = false;
+        self.stay_awake = false;
+        self.screen_off = true;
+        self.no_power_on = true;
+    }
+
+    pub fn pc_only_prepared(&self) -> bool {
+        !self.read_only
+            && self.screen_off
+            && self.no_power_on
+            && !self.stay_awake
+            && !self.audio
+            && self.codec == Codec::H264
+            && VideoPreset::Minimum.matches(self)
+    }
+
+    pub fn video_budget_mb(&self, duration: Duration) -> f32 {
+        self.quality.video_budget_mb(self.bitrate_mbps, duration)
     }
 }
 
@@ -390,6 +439,7 @@ enum Request {
     #[cfg(test)]
     Barrier(mpsc::Sender<()>),
     Refresh,
+    InstallTools,
     Network(NetworkAction),
     Connect {
         device: Device,
@@ -417,6 +467,7 @@ pub enum Event {
         store: Arc<Store>,
     },
     Devices(Vec<Device>, Tools),
+    ToolsInstalled(Result<Tools, String>),
     Started {
         mcp: Permissions,
         deadline: Option<Instant>,
@@ -572,6 +623,10 @@ impl Bridge {
 
     pub fn refresh(&self) -> Result<(), String> {
         self.send(Request::Refresh)
+    }
+
+    pub fn install_tools(&self) -> Result<(), String> {
+        self.send(Request::InstallTools)
     }
 
     pub fn network(&self, action: NetworkAction) -> Result<(), String> {
@@ -866,11 +921,11 @@ fn start_cancelable(
         "--window-width=420",
         "--window-height=800",
         "--max-size",
-        size,
+        &size.to_string(),
         "--video-bit-rate",
         &bitrate,
         options.codec.argument(),
-        options.frame_rate.argument(),
+        &format!("--max-fps={}", options.frame_rate.fps()),
         options.video_buffer.argument(),
         "--no-window-aspect-ratio-lock",
     ]);
@@ -1286,6 +1341,19 @@ fn worker(
                 }
                 last_scan = None;
                 last_devices = None;
+            }
+            Some(Request::InstallTools) => {
+                let result = if session.is_some() || tools.ready() {
+                    Err("As ferramentas já estão em uso ou disponíveis.".into())
+                } else {
+                    crate::tool_install::install(&|| shutdown.load(Ordering::SeqCst))
+                };
+                if let Ok(installed) = &result {
+                    tools = installed.clone();
+                    last_scan = None;
+                    last_devices = None;
+                }
+                let _ = tx.send(Event::ToolsInstalled(result));
             }
             Some(Request::Network(action)) => {
                 let cancelled = || shutdown.load(Ordering::SeqCst);
@@ -2104,6 +2172,55 @@ mod tests {
     }
 
     #[test]
+    fn low_resource_options_reach_scrcpy_without_changing_consent() {
+        for pc_only in [false, true] {
+            let fixture = crate::test_support::Fixture::new();
+            let mut options = SessionOptions {
+                read_only: !pc_only,
+                audio: true,
+                stay_awake: true,
+                bitrate_mbps: Some(16),
+                codec: Codec::H265,
+                session_limit: Some(Duration::from_secs(120)),
+                ..Default::default()
+            };
+            if !pc_only {
+                VideoPreset::Reading.apply(&mut options);
+            }
+            let before = options.clone();
+            options.prepare_pc_only();
+            if pc_only {
+                assert!(VideoPreset::Minimum.matches(&options));
+                assert_eq!(options.video_budget_mb(Duration::from_secs(120)), 15.0);
+            } else {
+                assert_eq!(options, before);
+            }
+            assert_eq!(options.session_limit, before.session_limit);
+            assert_eq!(options.mcp, before.mcp);
+            assert_eq!(options.clipboard, before.clipboard);
+            let bridge = Bridge::with_tools(fixture.tools());
+            bridge.connect(fixture.device(), options).unwrap();
+            wait_for(&bridge, |event| matches!(event, Event::VideoSize { .. }));
+            let args = std::fs::read_to_string(fixture.dir.join("scrcpy-args.txt")).unwrap();
+            assert_eq!(args.contains("--no-control"), !pc_only);
+            assert_eq!(args.contains("--turn-screen-off"), pc_only);
+            assert_eq!(args.contains("--no-audio"), pc_only);
+            assert!(args.contains("--no-power-on"));
+            assert!(!args.contains("--stay-awake"));
+            if pc_only {
+                assert!(args.contains("--max-size|480"));
+                assert!(args.contains("--max-fps=15"));
+                assert!(args.contains("--video-bit-rate|1M"));
+                assert!(args.contains("--video-codec=h264"));
+            } else {
+                assert!(args.contains("--max-size|720"));
+                assert!(args.contains("--max-fps=5"));
+                assert!(args.contains("--video-bit-rate|2M"));
+            }
+        }
+    }
+
+    #[test]
     fn presets_reset_manual_bitrate_and_keep_the_selected_codec_and_counter() {
         let mut options = SessionOptions {
             codec: Codec::Av1,
@@ -2167,7 +2284,7 @@ mod tests {
     }
     #[test]
     fn quality_presets_have_expected_limits() {
-        assert_eq!(Quality::Balanced.settings(), ("1080", "8M"));
+        assert_eq!(Quality::Balanced.settings(), (1080, 8));
     }
 
     fn wait_for(bridge: &Bridge, predicate: impl Fn(&Event) -> bool) -> Event {

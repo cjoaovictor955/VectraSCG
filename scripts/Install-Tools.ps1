@@ -1,6 +1,11 @@
 [CmdletBinding()]
-param()
+param([switch]$Embedded)
 $ErrorActionPreference = 'Stop'
+if ($Embedded) {
+    # O processo filho pode herdar módulos do PowerShell 7 incompatíveis com o 5.1.
+    $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+    $ProgressPreference = 'SilentlyContinue'
+}
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $toolsRoot = Join-Path $projectRoot 'tools'
 $destination = Join-Path $toolsRoot 'scrcpy'
@@ -28,54 +33,72 @@ function Assert-VectraTools([string]$Folder) {
     if ($expected.Count) { throw 'A distribuição do scrcpy está incompleta.' }
 }
 
-if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
-    throw 'Este pacote usa Windows x64. Em ARM64, instale a distribuição apropriada do scrcpy e defina VECTRA_TOOL_DIR.'
+function Assert-LocalDirectory([string]$Folder) {
+    $item = Get-Item -LiteralPath $Folder -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'A instalação exige uma pasta local sem links.'
+    }
 }
+
+if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+    throw 'Este pacote exige Windows x64.'
+}
+Assert-LocalDirectory $projectRoot
+[IO.Directory]::CreateDirectory($toolsRoot) | Out-Null
+Assert-LocalDirectory $toolsRoot
 if (Test-Path -LiteralPath $destination) {
-    Assert-VectraTools $destination
-    $marker = Join-Path $destination 'vectra-tools-version.txt'
-    if ((Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker -Raw).Trim() -eq $version -and
-        (Test-Path -LiteralPath (Join-Path $destination 'adb.exe')) -and
-        (Test-Path -LiteralPath (Join-Path $destination 'scrcpy.exe'))) {
+    Assert-LocalDirectory $destination
+    if ([IO.Directory]::GetFileSystemEntries($destination).Length) {
+        Assert-VectraTools $destination
         Write-Host "Ferramentas já instaladas: $destination"
         exit 0
     }
-    throw "O diretório $destination já existe. Preserve ou renomeie essa instalação antes de preparar outra."
 }
 
-New-Item -ItemType Directory -Path $toolsRoot -Force | Out-Null
-$staging = Join-Path $toolsRoot ('.download-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $staging | Out-Null
+# No app, a pasta temporária também é limpa pelo Rust se o processo for interrompido.
+$stageRoot = if ($Embedded) { $PSScriptRoot } else { $toolsRoot }
+$staging = Join-Path $stageRoot ('.download-' + [Guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($staging) | Out-Null
+Assert-LocalDirectory $staging
 try {
     $archive = Join-Path $staging 'scrcpy.zip'
     Write-Host "Baixando scrcpy $version da distribuição oficial..."
-    Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+    # O PowerShell 5.1 interpreta colchetes no caminho de -OutFile como curingas.
+    Push-Location -LiteralPath $staging
+    try {
+        Invoke-WebRequest -Uri $url -OutFile 'scrcpy.zip' -UseBasicParsing -TimeoutSec 90
+    } catch {
+        throw "VECTRA_DOWNLOAD_FAILED: $($_.Exception.Message)"
+    } finally {
+        Pop-Location
+    }
     $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualHash -ne $expectedHash) { throw 'SHA-256 divergente. Nenhum executável foi instalado.' }
+    if ($actualHash -ne $expectedHash) { throw 'VECTRA_HASH_FAILED: SHA-256 divergente. Nenhum executável foi instalado.' }
     $unpacked = Join-Path $staging 'unpacked'
-    Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive, $unpacked)
     $payload = Join-Path $unpacked "scrcpy-win64-v$version"
     Assert-VectraTools $payload
     foreach ($required in @('adb.exe', 'scrcpy.exe', 'scrcpy-server')) {
         if (-not (Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Distribuição incompleta: $required" }
     }
-    # Os caminhos de origem/destino pertencem à pasta tools deste projeto.
-    $absoluteTools = [IO.Path]::GetFullPath($toolsRoot).TrimEnd('\') + '\'
-    foreach ($candidate in @($payload, $destination)) {
-        if (-not [IO.Path]::GetFullPath($candidate).StartsWith($absoluteTools, [StringComparison]::OrdinalIgnoreCase)) {
-            throw 'Caminho de instalação fora do projeto.'
-        }
+    Set-Content -LiteralPath (Join-Path $payload 'vectra-tools-version.txt') -Value $version -Encoding ASCII
+    Assert-LocalDirectory $toolsRoot
+    if (Test-Path -LiteralPath $destination) {
+        Assert-LocalDirectory $destination
+        # Delete(false) falha se outro processo tiver adicionado qualquer arquivo.
+        [IO.Directory]::Delete($destination, $false)
     }
-    Move-Item -LiteralPath $payload -Destination $destination
-    Set-Content -LiteralPath (Join-Path $destination 'vectra-tools-version.txt') -Value $version -Encoding ASCII
+    [IO.Directory]::Move($payload, $destination)
     Write-Host "Ferramentas verificadas e instaladas: $destination"
 }
 finally {
     $resolvedStaging = [IO.Path]::GetFullPath($staging)
-    $resolvedTools = [IO.Path]::GetFullPath($toolsRoot).TrimEnd('\') + '\'
-    if ($resolvedStaging.StartsWith($resolvedTools, [StringComparison]::OrdinalIgnoreCase) -and
+    if ([IO.Path]::GetDirectoryName($resolvedStaging) -eq [IO.Path]::GetFullPath($stageRoot) -and
         (Split-Path -Leaf $resolvedStaging).StartsWith('.download-') -and
         (Test-Path -LiteralPath $resolvedStaging)) {
-        Remove-Item -LiteralPath $resolvedStaging -Recurse -Force
+        Assert-LocalDirectory $stageRoot
+        Assert-LocalDirectory $resolvedStaging
+        Remove-Item -LiteralPath $resolvedStaging -Recurse
     }
 }

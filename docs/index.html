@@ -23,9 +23,9 @@
 <section class="hero"><div class="wrap grid">
 <div><div class="tag">Security Control Gateway</div>
 <h1>Your Android.<em>On your PC.</em></h1><p class="intro">Mirror your phone over USB or Wi-Fi. Use your mouse and keyboard, or keep a view-only window beside your work.</p>
-<div class="row actions"><a class="cta" href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.13.1/VectraSCG-0.13.1-windows-x64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Download for Windows</a>
+<div class="row actions"><a class="cta" href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.14.0/VectraSCG-0.14.0-windows-x64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Download for Windows</a>
 <a href="#verify">Check the file ↓</a></div>
-<p class="small">v0.13.1 · Windows x64 · Portable ZIP · App in Brazilian Portuguese</p></div>
+<p class="small">v0.14.0 · Windows x64 · Portable ZIP · App in Brazilian Portuguese</p></div>
 <img class="art" src="device.svg" alt="">
 </div></section>
 <section id="setup" class="guide"><div class="wrap">
@@ -33,8 +33,10 @@
 <ol class="steps"><li><span class="num">01</span><h3>Check and extract</h3><p>Compare the SHA-256 below, then extract the complete ZIP into a new folder. Open VectraSCG.exe without administrator privileges.</p></li>
 <li><span class="num">02</span><h3>Connect your phone</h3><p>Enable USB debugging, use a data cable and approve your PC on Android. For wireless debugging, pair under Conexões on a private network.</p></li>
 <li><span class="num">03</span><h3>Choose your permissions</h3><p>Select your device and click Autorizar e conectar. Choose Somente visualizar for view-only access. Press Ctrl + Alt + F8 to release your mouse.</p></li></ol>
-<details id="verify" open><summary>How do I verify the download?</summary><p>In PowerShell, run the command below from your download folder. Compare the result with the checksum file. Stop if they differ. The app is unsigned. Keep Windows security protections enabled. <a href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.13.1/VectraSCG-0.13.1-windows-x64.zip.sha256">SHA-256 ↗</a></p>
-<code>Get-FileHash -Algorithm SHA256 .\VectraSCG-0.13.1-windows-x64.zip</code></details>
+<details id="verify" open><summary>How do I verify the download?</summary><p>In PowerShell, run the command below from your download folder. Compare the result with the checksum file. Stop if they differ. The app is unsigned. Keep Windows security protections enabled. <a href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.14.0/VectraSCG-0.14.0-windows-x64.zip.sha256">SHA-256 ↗</a></p>
+<code>Get-FileHash -Algorithm SHA256 .\VectraSCG-0.14.0-windows-x64.zip</code></details>
+<details><summary>How can I use a low-end phone with the display off?</summary><p>Open <strong>Configuração</strong> and choose <strong>Poupar bateria · só no PC</strong> for a 480 px, 15 FPS, 1 Mb/s stream with audio off. It asks Android to switch off the physical display in a control session. With the mirror focused, Left Alt + O turns the display off and Left Alt + Shift + O turns it back on. Device policies can still wake or lock the phone. For text, try <strong>Leitura</strong> at 720 px and 5 FPS.</p>
+<a href="settings.png"><img class="settings-shot" src="settings.png" alt="Video presets and traffic estimates in the Brazilian Portuguese interface" width="1320" height="880" loading="lazy"></a></details>
 <details><summary>Can I use a phone with a broken screen?</summary><p>Only if Android boots and you can authorize ADB or the PC is already trusted. VectraSCG cannot bypass a lock screen, encryption or a new authorization prompt.</p></details>
 <details><summary>What leaves my computer?</summary><p>Mirroring uses a local connection. Audio and automatic clipboard sync start disabled. Optional AI providers receive prompts and results you approve. Never expose ADB to the internet.</p></details>
 </div></section>

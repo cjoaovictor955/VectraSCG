@@ -42,6 +42,8 @@ impl VectraApp {
             .map(|tool| {
                 let name = tool["name"].as_str().unwrap();
                 let title = match name {
+                    "vectra_dev_tree" => "Explorar a árvore de arquivos",
+                    "vectra_dev_read_range" => "Ler um trecho de código",
                     "vectra_dev_search" => "Buscar no código",
                     "vectra_dev_diagnostics" => "Diagnóstico sem dados pessoais",
                     "vectra_dev_runtime" => "Estado do supervisor",

@@ -269,6 +269,30 @@ fn build_tools() -> Vec<Value> {
         true,
     );
     add(
+        "vectra_dev_tree",
+        "DESENVOLVEDOR: árvore ordenada de caminhos relativos. Omita path para a raiz. Continue com offset igual a next_offset. Reduza max_depth ou escolha uma subpasta acima de 5.000 entradas.",
+        json!({
+            "path":{"type":"string","maxLength":32768,"default":""},
+            "max_depth":{"type":"integer","minimum":1,"maximum":8,"default":3},
+            "offset":{"type":"integer","minimum":0,"maximum":5000,"default":0},
+            "limit":{"type":"integer","minimum":1,"maximum":500,"default":100}
+        }),
+        &[],
+        true,
+    );
+    add(
+        "vectra_dev_read_range",
+        "DESENVOLVEDOR: lê linhas completas de arquivo UTF-8 de até 2 MiB, a partir de 1, até 64 KiB por página. Continue com start_line igual a next_line e expected_sha256 igual ao sha256 do arquivo.",
+        json!({
+            "path":{"type":"string","minLength":1,"maxLength":32768},
+            "start_line":{"type":"integer","minimum":1,"maximum":2097152,"default":1},
+            "limit":{"type":"integer","minimum":1,"maximum":500,"default":100},
+            "expected_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }),
+        &["path"],
+        true,
+    );
+    add(
         "vectra_dev_files",
         "DESENVOLVEDOR: lista um diretório relativo do workspace explícito; omite caches, segredos e links.",
         json!({"path":{"type":"string"}}),
@@ -429,6 +453,16 @@ pub(crate) fn operation(name: &str, args: &Value) -> Result<Operation, String> {
             .as_u64()
             .ok_or("session_id inválido.".to_owned())
     };
+    let page_number = |key: &str| {
+        let spec = &properties[key];
+        let value = args.get(key).unwrap_or(&spec["default"]).as_u64();
+        match (value, spec["minimum"].as_u64(), spec["maximum"].as_u64()) {
+            (Some(n), Some(min), Some(max)) if (min..=max).contains(&n) => {
+                usize::try_from(n).map_err(|_| format!("Argumento {key} fora dos limites."))
+            }
+            _ => Err(format!("Argumento {key} inválido.")),
+        }
+    };
     Ok(match name {
         "vectra_dev_runtime" | "vectra_dev_lifecycle" => Operation::Runtime,
         "vectra_dev_reload" => Operation::Reload,
@@ -439,6 +473,36 @@ pub(crate) fn operation(name: &str, args: &Value) -> Result<Operation, String> {
             case_sensitive: match args.get("case_sensitive") {
                 None => false,
                 Some(value) => value.as_bool().ok_or("case_sensitive deve ser booleano.")?,
+            },
+        }),
+        "vectra_dev_tree" => Operation::Dev(developer::Action::Tree {
+            path: match args.get("path") {
+                None => String::new(),
+                Some(value) => value
+                    .as_str()
+                    .filter(|p| p.len() <= 32768)
+                    .ok_or("path inválido.")?
+                    .into(),
+            },
+            max_depth: page_number("max_depth")?,
+            offset: page_number("offset")?,
+            limit: page_number("limit")?,
+        }),
+        "vectra_dev_read_range" => Operation::Dev(developer::Action::ReadRange {
+            path: text("path", 32768)?.into(),
+            start_line: page_number("start_line")?,
+            limit: page_number("limit")?,
+            expected: match args.get("expected_sha256") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .filter(|s| {
+                            s.len() == 64 && s.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
+                        })
+                        .ok_or("expected_sha256 inválido.")?
+                        .into(),
+                ),
             },
         }),
         "vectra_dev_files" => Operation::Dev(developer::Action::Files(
@@ -986,6 +1050,46 @@ mod tests {
         drop(input);
         server.join().unwrap();
         assert!(!alive.load(Ordering::SeqCst));
+    }
+    #[test]
+    fn workspace_pages_validate_bounds_and_keep_read_only_contracts() {
+        for (name, args) in [
+            ("vectra_dev_tree", json!({})),
+            ("vectra_dev_read_range", json!({"path":"src/main.rs"})),
+        ] {
+            let definition = tools().iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(definition["annotations"]["readOnlyHint"], true);
+            assert!(matches!(operation(name, &args), Ok(Operation::Dev(_))));
+            for limit in [
+                json!(0),
+                json!(501),
+                json!(null),
+                json!(-1),
+                json!("1"),
+                json!(1.5),
+            ] {
+                let mut invalid = args.clone();
+                invalid["limit"] = limit;
+                assert!(operation(name, &invalid).is_err());
+            }
+        }
+        for args in [
+            json!({"path":null}),
+            json!({"max_depth":0}),
+            json!({"max_depth":9}),
+            json!({"offset":-1}),
+            json!({"offset":5001}),
+        ] {
+            assert!(operation("vectra_dev_tree", &args).is_err());
+        }
+        for args in [
+            json!({}),
+            json!({"path":""}),
+            json!({"path":"a","start_line":0}),
+            json!({"path":"a","expected_sha256":"missing"}),
+        ] {
+            assert!(operation("vectra_dev_read_range", &args).is_err());
+        }
     }
     #[test]
     fn tools_validate_inputs_before_reaching_ui_or_adb() {

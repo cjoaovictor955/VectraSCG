@@ -56,7 +56,7 @@ const QUICK_ACTIONS: &[(QuickAction, &str, &str)] = &[
     (
         QuickAction::Page(Page::Settings),
         "Configuração",
-        "configuracao preferencias codec h264 h265 hevc av1 vp8 vp9 fps bitrate fluidez qualidade resolucao",
+        "configuracao preferencias codec h264 h265 hevc av1 vp8 vp9 fps bitrate fluidez qualidade resolucao economia minimo leitura energia bateria tela apagada apagar fisica temporizador poupar instalar ferramentas adb scrcpy",
     ),
     (
         QuickAction::Page(Page::Broken),
@@ -269,10 +269,32 @@ impl VectraApp {
 
     pub(super) fn diagnostics(&self) -> Value {
         // Lista permitida: não serialize estruturas que carreguem serial, rede ou logs.
+        let read_only = self
+            .active
+            .as_ref()
+            .map_or(self.options.read_only, |a| a.read_only);
+        let tool_state = match self.tool_setup {
+            ToolSetup::Checking => "checking",
+            ToolSetup::Installing => "installing",
+            ToolSetup::Failed(_) => "failed",
+            ToolSetup::Idle if self.tools.ready() => "ready",
+            ToolSetup::Idle => "missing",
+        };
         json!({
             "version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,
             "architecture":std::env::consts::ARCH,"renderer":"Glow/OpenGL",
-            "tools":{"adb":self.tools.adb.is_some(),"scrcpy":self.tools.scrcpy.is_some()},
+            "tools":{"adb":self.tools.adb.is_some(),"scrcpy":self.tools.scrcpy.is_some(),"state":tool_state},
+            "requested_settings":{
+                "max_size":self.options.quality.settings().0,
+                "max_fps":self.options.frame_rate.fps(),
+                "bitrate_mbps":self.options.target_mbps(),
+                "codec":self.options.codec.label(),
+                "audio":self.options.audio,
+                "screen_off":!read_only && self.options.screen_off,
+                "stay_awake":!read_only && self.options.stay_awake,
+                "no_power_on":read_only || self.options.no_power_on,
+                "session_limit_seconds":self.options.session_limit.map(|limit|limit.as_secs())
+            },
             "devices":{"listed":self.devices.len(),"ready":self.devices.iter().filter(|d|d.state==DeviceState::Ready).count()},
             "session":{"active":self.active.is_some(),"read_only":self.active.as_ref().map(|s|s.read_only),"preparing":self.busy,"input_denied":self.input_denied},
             "video":self.video_size.as_ref().map(|s|json!({"width":s.width,"height":s.height})),
@@ -529,7 +551,15 @@ mod tests {
             state: DeviceState::Ready,
             transport: Transport::Usb,
         });
+        app.options.prepare_pc_only();
+        assert_eq!(app.diagnostics()["requested_settings"]["screen_off"], true);
+        app.options.read_only = true;
+        app.tool_setup = ToolSetup::Failed("segredo-simulado".into());
         let value = app.diagnostics();
+        assert_eq!(value["tools"]["state"], "failed");
+        assert_eq!(value["requested_settings"]["screen_off"], false);
+        assert_eq!(value["requested_settings"]["no_power_on"], true);
+        assert_eq!(value["requested_settings"]["max_fps"], 15);
         let text = value.to_string();
         assert_eq!(value["history"]["errors"], 1);
         assert_eq!(value["devices"]["ready"], 1);
@@ -598,6 +628,8 @@ mod tests {
     fn quick_search_matches_unaccented_portuguese_queries_and_scrubs_pairing_code() {
         for (query, expected) in [
             ("configuracao", QuickAction::Page(Page::Settings)),
+            ("tela apagada", QuickAction::Page(Page::Settings)),
+            ("mínimo", QuickAction::Page(Page::Settings)),
             ("conexoes", QuickAction::Page(Page::Connections)),
             ("transferencias", QuickAction::Page(Page::Files)),
             ("acoes", QuickAction::Page(Page::Commands)),

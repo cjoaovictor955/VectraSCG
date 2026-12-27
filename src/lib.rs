@@ -12,6 +12,7 @@ mod phones;
 mod process;
 #[cfg(test)]
 mod test_support;
+mod tool_install;
 mod tool_integrity;
 mod video;
 mod view;

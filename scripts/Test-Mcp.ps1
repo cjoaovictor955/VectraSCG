@@ -115,7 +115,10 @@ try {
     $withoutArguments = Invoke-Rpc 'tools/call' @{name='vectra_dev_runtime'}
     if ($withoutArguments.isError) { throw 'arguments opcional foi recusado.' }
     $tools = Invoke-Rpc 'tools/list' @{}
-    if ($tools.tools.Count -ne 24 -or 'vectra_dev_write' -notin $tools.tools.name -or 'vectra_dev_capture' -notin $tools.tools.name) { throw 'Catálogo MCP incompleto.' }
+    if ($tools.tools.Count -ne 26 -or 'vectra_dev_write' -notin $tools.tools.name -or 'vectra_dev_capture' -notin $tools.tools.name) { throw 'Catálogo MCP incompleto.' }
+    foreach ($name in 'vectra_dev_tree','vectra_dev_read_range') {
+        if (-not ($tools.tools | Where-Object { $_.name -eq $name }).annotations.readOnlyHint) { throw "Consulta de leitura ausente no catálogo MCP ($name)." }
+    }
     # Abrir dois clientes e consultar metadados nunca deve iniciar OpenGL/janelas.
     for ($probe=0; $probe -lt 4; $probe++) {
         $null = Invoke-Rpc 'tools/list' @{}
@@ -124,6 +127,12 @@ try {
     $idle = (Invoke-Tool 'vectra_dev_runtime' @{}).structuredContent
     if ($idle.backend_pid) { throw 'Descoberta MCP abriu processo de interface.' }
     $null = Invoke-Tool 'vectra_dev_reload' @{}
+    foreach ($bad in @(
+        @{name='vectra_dev_tree';arguments=@{max_depth=9}},
+        @{name='vectra_dev_read_range';arguments=@{path='src/main.rs';start_line=0}}
+    )) {
+        if (-not (Invoke-Rpc 'tools/call' $bad).isError) { throw 'Paginação inválida aceita pelo supervisor.' }
+    }
     $invalidDesign = Invoke-Rpc 'tools/call' @{name='vectra_dev_ui';arguments=@{page='mirror';design='nonexistent-vectra-design'}}
     if (-not $invalidDesign.isError) { throw 'Design inválido aceito.' }
     $invalid = Invoke-Rpc 'tools/call' @{name='vectra_dev_ui';arguments=@{page='inexistente'}}
@@ -161,9 +170,21 @@ try {
         return
     }
     $status = Invoke-Tool 'vectra_status' @{}
+    # Mesmo com o prefixo de RPC interna, este ID pertence ao cliente externo.
+    $clientId = 'vectra-internal-1'
+    Send-Rpc @{jsonrpc='2.0';id=$clientId;method='tools/call';params=@{name='vectra_dev_read_range';arguments=@{path='src/main.rs'}}}
+    $clientRead = $process.StandardOutput.ReadLineAsync()
+    if (-not $clientRead.Wait(5000) -or $null -eq $clientRead.Result) { throw 'Resposta com ID do cliente não chegou.' }
+    $clientReply = $clientRead.Result | ConvertFrom-Json
+    if ($clientReply.id -cne $clientId -or $clientReply.result.structuredContent.content -cne "fn main() {}`n") {
+        throw 'O supervisor alterou o ID ou o conteúdo da resposta do backend.'
+    }
     if (-not $status.structuredContent.developer_mode -or $status.structuredContent.session_id -or $status.structuredContent.permissions.enabled) { throw 'MCP não iniciou isolado e sem autorização Android.' }
     $mcp = $status.structuredContent.mcp
-    if (-not $mcp.enabled -or -not $mcp.connected -or $mcp.client.name -ne 'vectra-smoke' -or $mcp.ai.model -or $mcp.functions.Count -ne 24) { throw 'Estado MCP ou identidade do cliente incorretos.' }
+    if (-not $mcp.enabled -or -not $mcp.connected -or $mcp.client.name -ne 'vectra-smoke' -or $mcp.ai.model -or $mcp.functions.Count -ne 26) { throw 'Estado MCP ou identidade do cliente incorretos.' }
+    foreach ($name in 'vectra_dev_tree','vectra_dev_read_range') {
+        if (-not ($mcp.functions | Where-Object { $_.name -eq $name }).enabled) { throw "Consulta indisponível no workspace de teste ($name)." }
+    }
     if (-not ($mcp.functions | Where-Object { $_.name -eq 'vectra_dev_write' }).enabled -or ($mcp.functions | Where-Object { $_.name -eq 'vectra_screen' }).enabled) { throw 'Disponibilidade das funções MCP incorreta.' }
     Start-Sleep -Milliseconds 300
     $noDevice = Invoke-Rpc 'tools/call' @{name='vectra_request_session';arguments=@{serial='vectra-mcp-inexistent-smoke-serial'}}
@@ -176,11 +197,25 @@ try {
     if ($search.total_matches -ne 1 -or $search.matches[0].line -ne 1) { throw 'Busca MCP incorreta.' }
     $files = Invoke-Tool 'vectra_dev_files' @{ path = 'src' }
     $source = Invoke-Tool 'vectra_dev_read' @{ path = 'src/main.rs' }
+    [IO.File]::WriteAllText((Join-Path $fixture 'src\.env.test'), 'fixture', $utf8)
+    [IO.File]::WriteAllText((Join-Path $fixture 'src\notas [1].txt'), "linha 1`r`nação", $utf8)
+    $tree = (Invoke-Tool 'vectra_dev_tree' @{path='src';limit=1}).structuredContent
+    if ($tree.total_entries -ne 2 -or $tree.entries[0].path -ne 'src/main.rs' -or $tree.next_offset -ne 1) { throw 'Árvore, ordenação ou exclusões incorretas.' }
+    $tail = (Invoke-Tool 'vectra_dev_tree' @{path='src';offset=$tree.next_offset}).structuredContent
+    if ($tail.entries[0].path -ne 'src/notas [1].txt' -or $null -ne $tail.next_offset) { throw 'Continuação da árvore incorreta.' }
+    $range = (Invoke-Tool 'vectra_dev_read_range' @{path=$tail.entries[0].path;limit=1}).structuredContent
+    if ($range.content -cne "linha 1`r`n" -or $range.next_line -ne 2 -or $range.total_lines -ne 2) { throw 'Primeira página de texto incorreta.' }
+    $last = (Invoke-Tool 'vectra_dev_read_range' @{path=$range.path;start_line=$range.next_line;expected_sha256=$range.sha256}).structuredContent
+    if ($last.content -cne 'ação' -or $null -ne $last.next_line) { throw 'Continuação de texto UTF-8 incorreta.' }
+    $excluded = Invoke-Rpc 'tools/call' @{name='vectra_dev_read_range';arguments=@{path='src/.env.test'}}
+    if (-not $excluded.isError -or [VectraMcpWindowProbe]::Count($hidden.backend_pid)) { throw 'Consulta acessou arquivo excluído ou abriu janela.' }
     $content = "fn main() { println!(`"MCP verificado`" ); }`n"
     $written = Invoke-Tool 'vectra_dev_write' @{ path = 'src/main.rs'; content = $content; expected_sha256 = $source.structuredContent.sha256 }
     if ([IO.File]::ReadAllText((Join-Path $fixture 'src\main.rs')) -ne $content) { throw 'Edição MCP não persistiu.' }
     $stale = Invoke-Rpc 'tools/call' @{ name = 'vectra_dev_write'; arguments = @{ path = 'src/main.rs'; content = 'stale'; expected_sha256 = $source.structuredContent.sha256 } }
     if (-not $stale.isError) { throw 'Edição com revisão antiga foi aceita.' }
+    $staleRange = Invoke-Rpc 'tools/call' @{ name='vectra_dev_read_range'; arguments=@{ path='src/main.rs'; expected_sha256=$source.structuredContent.sha256 } }
+    if (-not $staleRange.isError) { throw 'Leitura parcial aceitou revisão antiga.' }
     $denied = Invoke-Rpc 'tools/call' @{ name = 'vectra_command'; arguments = @{ session_id = 0; command = 'voltar' } }
     if (-not $denied.isError) { throw 'Comando Android sem sessão foi aceito.' }
     $outside = Invoke-Rpc 'tools/call' @{ name = 'vectra_dev_read'; arguments = @{ path = '../Cargo.toml' } }
@@ -294,7 +329,7 @@ try {
     }
     if ($LayoutAudit) { [IO.File]::WriteAllText((Join-Path $PreviewDirectory 'viewports.json'), ($captures | ConvertTo-Json -Depth 8), $utf8) }
     $fixturePassed = $true
-    Write-Host "MCP aprovado: handshake, 24 ferramentas, leitura/edição/revisão, Cargo, isolamento, recusa Android e preview egui."
+    Write-Host "MCP aprovado com 26 ferramentas, árvore, leitura paginada, edição, revisão, Cargo, isolamento, recusa Android e preview egui."
 } finally {
     if ($process.Id) {
         $process.StandardInput.Close()

@@ -1,7 +1,202 @@
 //! Preferências e ferramentas para a próxima sessão; sem I/O ADB na UI.
 use super::*;
 
+fn video_comparison(ui: &mut egui::Ui, options: &SessionOptions) {
+    let duration = options.session_limit.unwrap_or(Duration::from_secs(60));
+    let selected = options.video_budget_mb(duration);
+    let reference = |quality: Quality| quality.video_budget_mb(None, duration);
+    let balanced = reference(Quality::Balanced);
+    let ceiling = selected.max(balanced);
+    section_heading(ui, VecIcon::Wifi, "TRÁFEGO DE VÍDEO", CYAN);
+    for (name, mb, color) in [
+        ("Ajuste atual", selected, CYAN),
+        ("Mínimo", reference(Quality::Minimal), MINT),
+        ("Equilibrado", balanced, MUTED),
+    ] {
+        metric_bar(
+            ui,
+            name,
+            &format!("{mb:.1} MB").replace('.', ","),
+            mb / ceiling,
+            color,
+        );
+    }
+    ui.label(
+        RichText::new(format!(
+            "Estimativa para {} min na taxa escolhida. Exclui áudio e outros dados.",
+            duration.as_secs() / 60
+        ))
+        .size(11.5)
+        .color(MUTED),
+    );
+}
+
 impl VectraApp {
+    fn video_controls(&mut self, ui: &mut egui::Ui) {
+        egui::Grid::new("video_settings_grid")
+            .num_columns(2)
+            .spacing([20.0, 10.0])
+            .show(ui, |ui| {
+                ui.spacing_mut().combo_width = 230.0;
+                ui.label("Qualidade de vídeo");
+                egui::ComboBox::from_id_salt("quality_combo")
+                    .selected_text(self.options.quality.label())
+                    .show_ui(ui, |ui| {
+                        for quality in [
+                            Quality::Minimal,
+                            Quality::Light,
+                            Quality::Balanced,
+                            Quality::Sharp,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.options.quality,
+                                quality,
+                                quality.label(),
+                            );
+                        }
+                    });
+                ui.end_row();
+                ui.label("Codec de vídeo");
+                egui::ComboBox::from_id_salt("video_codec")
+                    .selected_text(self.options.codec.label())
+                    .show_ui(ui, |ui| {
+                        for codec in Codec::ALL {
+                            ui.selectable_value(&mut self.options.codec, codec, codec.label());
+                        }
+                    });
+                ui.end_row();
+                ui.label("Taxa de vídeo");
+                egui::ComboBox::from_id_salt("video_bitrate")
+                    .selected_text(if self.options.bitrate_mbps.is_none() {
+                        format!("Do perfil · {} Mb/s", self.options.target_mbps())
+                    } else {
+                        format!("{} Mb/s", self.options.target_mbps())
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.options.bitrate_mbps,
+                            None,
+                            "Usar taxa do perfil",
+                        );
+                        for rate in [1, 2, 4, 6, 8, 12, 16, 24, 32] {
+                            ui.selectable_value(
+                                &mut self.options.bitrate_mbps,
+                                Some(rate),
+                                format!("{rate} Mb/s"),
+                            );
+                        }
+                    });
+                ui.end_row();
+                ui.label("Limite de quadros");
+                egui::ComboBox::from_id_salt("fps_combo")
+                    .selected_text(self.options.frame_rate.label())
+                    .show_ui(ui, |ui| {
+                        for value in [
+                            FrameRate::Fps5,
+                            FrameRate::Fps15,
+                            FrameRate::Fps30,
+                            FrameRate::Fps60,
+                            FrameRate::Fps90,
+                            FrameRate::Fps120,
+                        ] {
+                            ui.selectable_value(&mut self.options.frame_rate, value, value.label());
+                        }
+                    });
+                ui.end_row();
+                ui.label("Suavização de rede");
+                egui::ComboBox::from_id_salt("buffer_combo")
+                    .selected_text(self.options.video_buffer.label())
+                    .show_ui(ui, |ui| {
+                        for value in [
+                            VideoBuffer::Immediate,
+                            VideoBuffer::Smooth50,
+                            VideoBuffer::Smooth100,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.options.video_buffer,
+                                value,
+                                value.label(),
+                            );
+                        }
+                    });
+                ui.end_row();
+                ui.label("Modo de entrada");
+                input_mode_picker(ui, &mut self.options.input_mode);
+                ui.end_row();
+            });
+    }
+
+    pub(super) fn tool_setup_controls(&mut self, ui: &mut egui::Ui, sidebar: bool) {
+        if self.tool_setup.pending() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if matches!(self.tool_setup, ToolSetup::Checking) {
+                    "Verificando ADB e scrcpy…"
+                } else {
+                    "Baixando e verificando ADB e scrcpy…"
+                });
+            });
+            return;
+        }
+        if let ToolSetup::Failed(error) = &self.tool_setup {
+            ui.label(RichText::new(error).color(AMBER).size(12.0));
+        }
+        ui.label(RichText::new("Baixe o scrcpy 5.0.1 com ADB do GitHub oficial. O PowerShell verifica o pacote e instala em tools/scrcpy ao lado do app.").color(MUTED).size(12.0));
+        ui.horizontal(|ui| {
+            let width = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            ui.spacing_mut().button_padding = Vec2::new(6.0, 5.0);
+            let primary = if sidebar {
+                (width - gap) * 0.55
+            } else {
+                width.min(260.0)
+            };
+            let label = if sidebar {
+                "Instalar / Baixar\nautomaticamente"
+            } else {
+                "Instalar / Baixar automaticamente"
+            };
+            let height = if sidebar { 44.0 } else { 34.0 };
+            let install = ui
+                .add_enabled_ui(
+                    !self.busy && !self.network_busy && self.active.is_none() && self.mcp.is_none(),
+                    |ui| {
+                        ui.add_sized(
+                            [primary, height],
+                            egui::Button::new(RichText::new(label).strong().color(BG)).fill(MINT),
+                        )
+                    },
+                )
+                .inner
+                .on_disabled_hover_text(if self.mcp.is_some() {
+                    "Abra VectraSCG.exe para instalar fora da prévia MCP."
+                } else {
+                    "Aguarde a conclusão da operação atual."
+                });
+            if install.clicked() {
+                match self.bridge.install_tools() {
+                    Ok(()) => {
+                        self.tool_setup = ToolSetup::Installing;
+                        self.notice = None;
+                        self.log("Instalação local do ADB e scrcpy solicitada.", false);
+                        ui.ctx().request_repaint();
+                    }
+                    Err(error) => self.tool_setup = ToolSetup::Failed(error),
+                }
+            }
+            if sidebar
+                && ui
+                    .add_sized(
+                        [width - gap - primary, height],
+                        egui::Button::new("Abrir\nconfiguração").fill(ELEVATED),
+                    )
+                    .clicked()
+            {
+                self.navigate_to(Page::Settings);
+            }
+        });
+    }
+
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
         page_intro(
             ui,
@@ -26,10 +221,11 @@ impl VectraApp {
                     }
                 });
                 ui.label(
-                    RichText::new("Os perfis ajustam resolução, taxa de vídeo, FPS e buffer. O codec fica à sua escolha.")
+                    RichText::new("Mínimo reduz o vídeo para 480 px e 15 FPS. Leitura mantém 720 px e limita a 5 FPS para textos e telas quase paradas. Os perfis preservam o codec e as permissões.")
                         .size(12.0)
                         .color(MUTED),
                 );
+                pc_only_shortcut(ui, &mut self.options);
                 ui.add_space(8.0);
                 egui::Frame::new()
                     .fill(ELEVATED)
@@ -38,88 +234,16 @@ impl VectraApp {
                     .inner_margin(12)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width().max(120.0));
-                        egui::Grid::new("video_settings_grid")
-                            .num_columns(2)
-                            .spacing([20.0, 10.0])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().combo_width = 230.0;
-                                ui.label("Qualidade de vídeo");
-                                egui::ComboBox::from_id_salt("quality_combo")
-                                    .selected_text(self.options.quality.label())
-                                    .show_ui(ui, |ui| {
-                                        for quality in
-                                            [Quality::Light, Quality::Balanced, Quality::Sharp]
-                                        {
-                                            ui.selectable_value(
-                                                &mut self.options.quality,
-                                                quality,
-                                                quality.label(),
-                                            );
-                                        }
-                                    });
-                                ui.end_row();
-                                ui.label("Codec de vídeo");
-                                egui::ComboBox::from_id_salt("video_codec")
-                                    .selected_text(self.options.codec.label())
-                                    .show_ui(ui, |ui| {
-                                        for codec in Codec::ALL {
-                                            ui.selectable_value(&mut self.options.codec, codec, codec.label());
-                                        }
-                                    });
-                                ui.end_row();
-                                ui.label("Taxa de vídeo");
-                                egui::ComboBox::from_id_salt("video_bitrate")
-                                    .selected_text(if self.options.bitrate_mbps.is_none() {
-                                        format!("Do perfil · {}b/s", self.options.bitrate())
-                                    } else {
-                                        format!("{}b/s", self.options.bitrate())
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut self.options.bitrate_mbps, None, "Usar taxa do perfil");
-                                        for rate in [1, 2, 4, 6, 8, 12, 16, 24, 32] {
-                                            ui.selectable_value(&mut self.options.bitrate_mbps, Some(rate), format!("{rate} Mb/s"));
-                                        }
-                                    });
-                                ui.end_row();
-                                ui.label("Limite de quadros");
-                                egui::ComboBox::from_id_salt("fps_combo")
-                                    .selected_text(self.options.frame_rate.label())
-                                    .show_ui(ui, |ui| {
-                                        for value in [
-                                            FrameRate::Fps30,
-                                            FrameRate::Fps60,
-                                            FrameRate::Fps90,
-                                            FrameRate::Fps120,
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut self.options.frame_rate,
-                                                value,
-                                                value.label(),
-                                            );
-                                        }
-                                    });
-                                ui.end_row();
-                                ui.label("Suavização de rede");
-                                egui::ComboBox::from_id_salt("buffer_combo")
-                                    .selected_text(self.options.video_buffer.label())
-                                    .show_ui(ui, |ui| {
-                                        for value in [
-                                            VideoBuffer::Immediate,
-                                            VideoBuffer::Smooth50,
-                                            VideoBuffer::Smooth100,
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut self.options.video_buffer,
-                                                value,
-                                                value.label(),
-                                            );
-                                        }
-                                    });
-                                ui.end_row();
-                                ui.label("Modo de entrada");
-                                input_mode_picker(ui, &mut self.options.input_mode);
-                                ui.end_row();
+                        if ui.available_width() >= 670.0 {
+                            ui.horizontal_top(|ui| {
+                                ui.allocate_ui_with_layout(Vec2::new(396.0, 0.0), Layout::top_down(Align::LEFT), |ui| self.video_controls(ui));
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| video_comparison(ui, &self.options));
                             });
+                        } else {
+                            self.video_controls(ui);
+                            video_comparison(ui, &self.options);
+                        }
                     });
                 if self.options.codec != Codec::H264 {
                     ui.add_space(6.0);
@@ -140,20 +264,18 @@ impl VectraApp {
                     &mut self.options.read_only,
                     "Somente visualizar · bloquear entrada, abertura de apps e cópias",
                 );
-                ui.add_enabled_ui(!self.options.read_only, |ui| {
+                if !self.options.read_only {
                     ui.checkbox(
                         &mut self.options.clipboard,
                         "Sincronizar automaticamente a área de transferência",
                     );
-                });
+                }
                 ui.checkbox(
                     &mut self.options.audio,
                     "Transmitir áudio do Android, quando suportado",
                 );
                 ui.add_space(4.0);
-                ui.add_enabled_ui(!self.options.read_only, |ui| {
-                    power_options(ui, &mut self.options);
-                });
+                power_options(ui, &mut self.options);
             });
             ui.add_space(4.0);
             ui.label(
@@ -203,7 +325,7 @@ impl VectraApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add_enabled(
-                            self.active.is_none() && !self.busy,
+                            self.active.is_none() && !self.busy && !self.tool_setup.pending(),
                             egui::Button::new("Verificar novamente")
                                 .fill(ELEVATED)
                                 .stroke(Stroke::new(1.0_f32, LINE)),
@@ -216,6 +338,10 @@ impl VectraApp {
                 });
             });
             ui.add_space(4.0);
+            if self.tool_setup.pending() {
+                self.tool_setup_controls(ui, false);
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 badge(
                     ui,
@@ -269,19 +395,8 @@ impl VectraApp {
                         }
                     });
             } else {
-                banner(
-                    ui,
-                    "Ferramentas ausentes ou não verificadas. Extraia o pacote oficial completo em uma pasta limpa. No Windows, use a distribuição original scrcpy 5.0.1 x64.",
-                    AMBER,
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "powershell -ExecutionPolicy Bypass -File scripts/Install-Tools.ps1",
-                    )
-                    .size(12.5)
-                    .color(MINT),
-                );
+                self.tool_setup_controls(ui, false);
+                ui.label(RichText::new("Sem acesso ao PowerShell? Extraia o ZIP portátil completo em uma pasta limpa. A instalação não concede permissões no Android.").color(MUTED).size(12.0));
             }
         });
         ui.add_space(12.0);

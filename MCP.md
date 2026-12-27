@@ -1,4 +1,23 @@
-# MCP exclusivo do desenvolvedor — VectraSCG 0.13.0
+# MCP exclusivo do desenvolvedor — VectraSCG 0.14.0
+
+## Explorar o workspace por páginas
+
+O catálogo tem **26 ferramentas**. As duas novas consultas rodam no worker de desenvolvimento, sem abrir janela nem iniciar uma sessão Android. Exigem o executável MCP com workspace explícito e um cliente local confiável. A Central de IA não oferece essas duas consultas aos provedores.
+
+1. Chame `vectra_dev_tree` com `{"path":"src","max_depth":2,"limit":50}`. A resposta traz `entries` em ordem de caminho relativo ao workspace, com `path`, `directory` e `bytes`, além de `total_entries`. Para continuar, repita a consulta passando o valor de `next_offset` em `offset`. O valor `null` indica o fim.
+2. Localize uma linha com `vectra_dev_search`, por exemplo `{"path":"src/main.rs","query":"fn main"}`.
+3. Chame `vectra_dev_read_range` com `{"path":"src/main.rs","start_line":1,"limit":20}`. A resposta inclui `content`, `lines_read`, `total_lines`, `next_line` e o `sha256` do **arquivo inteiro**. Se `next_line` tiver valor, use-o como `start_line` e passe o hash em `expected_sha256` para recusar uma continuação após mudança. Se a revisão mudar, reinicie a leitura. Antes de gravar com `vectra_dev_write`, leia o conteúdo completo para preservar os trechos fora da página.
+
+Ambas aceitam `limit` entre 1 e 500, com padrão 100, respeitam cancelamento e usam as mesmas exclusões e verificações de caminhos da leitura existente.
+
+- **Árvore** — omita `path` para começar na raiz. `max_depth` varia de 1 a 8 e começa em 3. O nível 1 contém os filhos diretos. `offset` começa em zero. Cada página admite até 128 KiB de caminhos. A consulta examina no máximo 5.000 entradas, incluindo as omitidas, com até 2 MiB de caminhos válidos acumulados e 32.768 bytes por caminho. Se exceder os limites, reduza a profundidade ou selecione uma subpasta. A árvore é recalculada por pedido. Se arquivos mudarem entre páginas, reinicie a listagem para evitar saltos ou duplicações.
+- **Trecho** — `start_line` começa em 1. A consulta lê um arquivo UTF-8 de até 2 MiB e devolve até 64 KiB em linhas completas, preservando LF e CRLF. Após o fim do arquivo, devolve texto vazio e `next_line` igual a `null`. Se uma linha sozinha exceder o limite da página, use `vectra_dev_read`.
+
+`vectra_dev_diagnostics` inclui `tools.state` (checking, installing, failed, missing ou ready) e `requested_settings` com limites de vídeo, áudio, energia e prazo. São opções solicitadas localmente. Não confirmam o estado do painel físico nem o tráfego real. Nenhuma dessas consultas instala ferramentas ou altera a sessão.
+
+O supervisor 0.14.0 separa os identificadores internos dos enviados pelo cliente. Assim, um pedido com ID `vectra-internal-1` recebe a resposta correspondente. Em repouso com backend ativo, o supervisor aguarda até a próxima verificação de build. Respostas e EOF continuam acordando o supervisor imediatamente. **Reconecte o MCP uma vez** para carregar o supervisor novo e seu catálogo inicial. Não é preciso encerrar o cliente de IA.
+
+## Histórico
 
 Na 0.13.0, `vectra_transfers` e `vectra_cancel_transfers` retornam também `paused`, o estado da pausa solicitada no painel. Uma operação ADB em curso pode terminar antes da espera. A consulta continua exigindo acesso a arquivos na sessão. `vectra_dev_diagnostics` inclui `frame_counter`, com `fps` e `skipped` da última amostra do scrcpy ou `null` quando indisponível ou defasada. O contador começa desligado.
 
@@ -30,7 +49,7 @@ A promoção para UI troca o destino dos wakeups MCP e recria somente o worker d
 
 Test-Mcp.ps1 verifica dois clientes simultâneos, catálogo repetido, ping, reload ocioso e probes sem backend; estado/diagnóstico/recarga/recuperação sem janela principal; preview explícito; fechamento seguido de novo build; e retomada silenciosa. -IdleOnly executa somente a regressão de descoberta. A verificação Win32 conta a janela VectraSCG do PID de teste, sem capturar monitor; exclui a janela interna de mensagens do Winit. Nenhum processo de cliente real é encerrado pelo teste.
 
-A contagem permanece em **24 ferramentas**. Preview adiciona `page:ai` e `page:ai_chat`, sem aceitar chaves via MCP. Auditoria atual percorre 19 cenários; smoke padrão salva seis PNGs. Capturas da central com dados reais podem conter conversa/resultados: só capture para um cliente confiável com autorização. A chave permanece mascarada na interface.
+O preview aceita `page:ai` e `page:ai_chat`, sem aceitar chaves via MCP. A auditoria atual percorre 20 cenários e o teste padrão salva sete PNGs. Capturas da central com dados reais podem conter conversa e resultados. Só capture para um cliente confiável com autorização. A chave permanece mascarada na interface.
 
 ## Central de IA — 0.11.0 (16/11/2026)
 
@@ -44,7 +63,7 @@ Chave e conversa ficam apenas em memória. Envio optativo, escopos separados e a
 - Configuração e Histórico permitem copiar um diagnóstico técnico por lista permitida, sem serial, IP, caminhos, nomes de apps/arquivos ou logs brutos. O Histórico ganhou busca e filtro Somente erros.
 - Transferências ganhou resumo dos registros retidos e filtros Todos, Em andamento, Concluídos e Falhas/cancelados. Contagens refletem arquivos concluídos, não bytes estimados do arquivo em andamento. Limpar histórico continua sem apagar arquivos.
 - Atalhos locais: Ctrl+1 Espelhamento, Ctrl+2 Central, Ctrl+3 Transferências, Ctrl+4 Conexões, Ctrl+5 Ações, Ctrl+6 Configuração, Ctrl+7 Tela quebrada, Ctrl+8 Privacidade, Ctrl+Shift+H Histórico e F1 ajuda. Não atuam no modo compacto nem por cima de consentimento/modais; foco SDL/atalhos Android permanecem próprios.
-- MCP: vectra_dev_diagnostics retorna o mesmo resumo; vectra_dev_search busca texto literal em um arquivo permitido (até 2 MiB, query até 256 bytes, até 50 linhas/240 caracteres por linha, números de linha e SHA-256). case_sensitive começa false. Respeita cancelamento, exclusões e recusa de links. São 24 ferramentas; preview page:history abre o histórico.
+- MCP: vectra_dev_diagnostics retorna o mesmo resumo; vectra_dev_search busca texto literal em um arquivo permitido (até 2 MiB, query até 256 bytes, até 50 linhas/240 caracteres por linha, números de linha e SHA-256). case_sensitive começa false. Respeita cancelamento, exclusões e recusa de links. Na versão 0.10.0 havia 24 ferramentas. O preview `page:history` abre o histórico.
 - Supervisor novo notifica tools/list_changed também na recarga explícita e registra falhas dessa ação em last_error. A instância do supervisor que já estava carregada conserva seu código até o cliente recarregar a conexão; a UI/worker recarrega automaticamente.
 
 
@@ -94,7 +113,7 @@ Para verificar páginas, modais, paisagem e múltiplos tamanhos pelo MCP stdio:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-Mcp.ps1 -Executable target/release/vectra-dev-mcp.exe -PreviewDirectory target/v084-layout -LayoutAudit
 ```
-O cliente salva 16 PNGs gerados por `vectra_dev_capture` e `viewports.json`, e compara dimensões do PNG com o viewport real/DPI. Isso verifica apresentação da aplicação; não homologa vídeo/entrada em Android físico. Edição, navegação, consultas, capturas e Cargo podem usar MCP; empacotamento, troca do executável e inicialização do cliente stdio exigem o ciclo de vida externo, pois não são ferramentas MCP do produto.
+Com `-LayoutAudit`, o cliente salva 20 PNGs gerados por `vectra_dev_capture` e `viewports.json`, e compara as dimensões do PNG com o viewport real e o DPI. Isso verifica a apresentação da aplicação. Vídeo e entrada em Android físico exigem testes próprios. Edição, navegação, consultas, capturas e Cargo podem usar MCP. Empacotamento, troca do executável e inicialização do cliente stdio exigem o ciclo de vida externo.
 
 Falhas de cadastro de um ou mais clientes agora fazem `--configure-clients` terminar com erro e relatório por cliente. Registros bem-sucedidos permanecem; não há rollback global nem sucesso falso para falhas parciais.
 
@@ -177,15 +196,18 @@ O prazo de ferramenta de 200 s comporta o limite interno de 180 s do Cargo. O fo
 | Ferramenta | Uso |
 |---|---|
 | `vectra_dev_files` | Lista um diretório relativo. `path: ""` lista a raiz; percorra os diretórios necessários. |
+| `vectra_dev_tree` | Lista arquivos e subpastas por páginas, com profundidade configurável. |
+| `vectra_dev_search` | Busca texto literal em um arquivo e retorna linhas numeradas com o SHA-256 do arquivo. |
 | `vectra_dev_read` | Lê um arquivo UTF-8 e retorna conteúdo e `sha256`. |
+| `vectra_dev_read_range` | Lê linhas completas com revisão opcional e indica a próxima página. |
 | `vectra_dev_write` | Grava conteúdo completo com `expected_sha256` da leitura, ou `"missing"` para criar arquivo. |
 | `vectra_dev_cargo` | Executa `check`, `test`, `clippy`, `build` ou `fmt`; `release` opcional para check/test/build. |
 | `vectra_dev_ui` | Escolhe página, modo compacto e chassi para inspecionar a interface compilada. |
 | `vectra_dev_capture` | Retorna uma imagem PNG da interface egui como conteúdo de imagem MCP. |
 
-Fluxo recomendado: leia `AGENTS.md`, localize e leia os arquivos envolvidos, edite com a revisão atual, execute os checks pertinentes, recompile, encerre/reinicie o servidor pelo cliente e use `vectra_dev_ui` + `vectra_dev_capture` para conferir o resultado. Alterar fontes não modifica o binário que já está em execução; não há hot reload. O Windows pode recusar recompilar o próprio `.exe` enquanto ele está aberto: encerre o servidor e faça esse build por outro processo, depois reconecte o cliente.
+Leia `AGENTS.md`, localize os arquivos envolvidos, edite com a revisão atual, execute os testes pertinentes e recompile em release. Confira o build carregado em `vectra_dev_runtime` antes de usar `vectra_dev_ui` e `vectra_dev_capture`. O supervisor pode recarregar o backend quando a sessão e as operações permitirem. Alterações no próprio supervisor exigem reconectar o MCP.
 
-Páginas aceitas: `mirror`, `connections`, `commands`, `broken`, `privacy`, `settings`, `files`, `device`, `mcp`. `compact` aceita booleano. `design: "auto"` remove a escolha manual e `design: "gallery"` abre a galeria de chassis; a resposta informa os IDs dos chassis. Um ID inválido recusa a atualização. Não é possível mudar o preview durante o diálogo de consentimento.
+O preview aceita `mirror`, `connections`, `commands`, `broken`, `privacy`, `settings`, `files`, `device`, `mcp`, `history`, `ai`, `ai_chat` e `quick`. `compact` aceita booleano. `design: "auto"` remove a escolha manual e `design: "gallery"` abre a galeria de chassis. A resposta informa os IDs dos chassis. Um ID inválido recusa a atualização. Não é possível mudar o preview durante o diálogo de consentimento.
 
 A captura vem do framebuffer OpenGL/egui da própria aplicação. **Não captura o monitor, outras aplicações, diálogos do Windows nem a janela SDL de vídeo Android sobreposta.** Não usa Windows Graphics Capture e não solicita captura do monitor, associada ao contorno amarelo relatado anteriormente. Para ver a imagem do Android, use a ferramenta específica e a permissão manual abaixo. As imagens não são gravadas pelo servidor; o cliente pode exibi-las, armazená-las ou enviá-las ao provedor da IA conforme sua configuração.
 

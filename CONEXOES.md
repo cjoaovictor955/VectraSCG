@@ -54,7 +54,7 @@ ADB/scrcpy não fornecem um transporte de espelhamento Bluetooth direto. O supor
 3. No Windows, conecte o PC à rede pessoal/PAN do celular. Consulte o [guia da Microsoft](https://support.microsoft.com/en-us/windows/hardware/bluetooth/connect-to-a-bluetooth-network-in-windows).
 4. Prepare o ADB TCP/IP usando um USB já autorizado, conforme a seção anterior.
 5. Selecione Bluetooth PAN no VectraSCG e informe o IP do **celular na interface PAN**, com porta 5555. O IP do PC não é o destino. O endereço varia e não é universal.
-6. Conecte o transporte, selecione o aparelho e autorize a sessão. Você pode clicar **Aplicar perfil Econômico** em Conexões para pedir até 720 px, 30 FPS e buffer imediato. Confira o áudio separadamente em Configuração.
+6. Conecte o transporte, selecione o aparelho e autorize a sessão. Em Conexões, escolha **Mínimo** (480 px, 15 FPS, 1 Mb/s) ou **Econômico** (720 px, 30 FPS, 2 Mb/s) para a próxima sessão. Ambos usam buffer imediato. Confira o áudio separadamente em Configuração.
 
 O rótulo Bluetooth PAN é escolhido pelo usuário. O Windows determina a rota IP; o VectraSCG não inspeciona ou garante a interface física. Se também houver Wi-Fi e o endereço fornecido for o do Wi-Fi, o tráfego pode seguir por Wi-Fi. Use o IP da interface PAN e confira a conexão PAN nos sistemas.
 
