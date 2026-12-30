@@ -408,7 +408,6 @@ impl VectraApp {
         ui.add_space(12.0);
         card(ui, |ui| {
             let total_apps = self.launchers.len();
-            let match_count = self.launchers.filtered(&self.app_filter).1.len();
             let mut refresh_apps = false;
             let avail = ui.available_width().max(260.0);
             let left_w = (avail - 224.0).max(120.0);
@@ -423,11 +422,6 @@ impl VectraApp {
                                 VecIcon::Grid,
                                 "APLICATIVOS COM ÍCONE NO LANÇADOR",
                                 MINT,
-                            );
-                            badge(
-                                ui,
-                                &format!("{match_count} / {total_apps} atividades"),
-                                MUTED,
                             );
                         });
                     },
@@ -451,37 +445,68 @@ impl VectraApp {
                 self.query_device(Query::Apps);
             }
             ui.add_space(6.0);
-            let filter_w = ui.available_width().max(160.0);
-            let clear_w = if self.app_filter.is_empty() {
-                0.0
-            } else {
-                72.0
-            };
-            ui.horizontal(|ui| {
-                let response = ui.add(singleline_input(
-                    &mut self.app_filter,
-                    "Buscar pelo identificador do pacote ou atividade",
-                    (filter_w - clear_w).max(120.0),
-                ));
-                if response.changed() {
-                    ui.ctx().request_repaint();
-                }
-                if !self.app_filter.is_empty()
-                    && compact_pill_button(ui, "Limpar", false, MUTED).clicked()
-                {
-                    self.app_filter.clear();
-                    ui.ctx().request_repaint();
-                }
-            });
-            ui.add_space(4.0);
             ui.label(
-                RichText::new("Lista do usuário atual, identificada por pacote/atividade; não inclui todos os serviços nem garante nomes comerciais. Fica somente na memória e é limpa ao encerrar a sessão. Abrir exige controle autorizado.")
+                RichText::new("Lista e favoritos valem só nesta sessão. Os identificadores do Android podem diferir dos nomes comerciais. Abrir exige controle autorizado.")
                     .size(12.0)
                     .color(MUTED),
             );
+            if total_apps == 0 {
+                if self.apps_loaded {
+                    ui.colored_label(MUTED, "O Android não informou atividades do lançador.");
+                }
+                return;
+            }
             ui.add_space(6.0);
-            let (entries, matches) = self.launchers.filtered(&self.app_filter);
+            let filter_w = (ui.available_width() - 20.0).max(120.0);
+            ui.add_enabled_ui(connected, |ui| {
+                let output = singleline_input(
+                    &mut self.app_filter,
+                    "Buscar por pacote e atividade, em qualquer ordem",
+                    filter_w,
+                )
+                .char_limit(1025)
+                .show(ui);
+                // Evite recuperar a busca de uma sessão anterior com Ctrl+Z.
+                let mut state = output.state;
+                state.clear_undoer();
+                state.store(ui.ctx(), output.response.id);
+            });
+            let count = self.launchers.favorite_count();
+            ui.horizontal_wrapped(|ui| {
+                let only = self.launchers.favorites_only();
+                if compact_pill_button(ui, "Todos", !only, MINT).clicked() {
+                    self.launchers.set_favorites_only(false);
+                }
+                if compact_pill_button(ui, &format!("Favoritos · {count}"), only, AMBER).clicked()
+                {
+                    self.launchers.set_favorites_only(true);
+                }
+                let order = if self.launchers.descending() {
+                    "Z → A"
+                } else {
+                    "A → Z"
+                };
+                if compact_pill_button(ui, order, false, MUTED)
+                    .on_hover_text("Inverter ordem dos identificadores")
+                    .clicked()
+                {
+                    self.launchers.reverse_order();
+                }
+                if (only || !self.app_filter.is_empty())
+                    && compact_pill_button(ui, "Limpar filtros", false, MUTED).clicked()
+                {
+                    self.app_filter.clear();
+                    self.launchers.set_favorites_only(false);
+                    ui.ctx().request_repaint();
+                }
+                let found = self.launchers.filtered(&self.app_filter).1.len();
+                badge(ui, &format!("{found} / {total_apps} atividades"), MUTED);
+            });
+            ui.add_space(6.0);
+            let only = self.launchers.favorites_only();
+            let (entries, matches, favorites) = self.launchers.filtered(&self.app_filter);
             let mut open = None;
+            let mut toggle = None;
             egui::ScrollArea::vertical()
                 .id_salt("launcher_list")
                 .max_height(310.0)
@@ -497,26 +522,21 @@ impl VectraApp {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width().max(120.0));
                                     ui.horizontal(|ui| {
-                                        let (tile_r, _) = ui
-                                            .allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                                        if ui.is_rect_visible(tile_r) {
-                                            ui.painter().rect_filled(
-                                                tile_r,
-                                                8,
-                                                MINT.gamma_multiply(0.11),
-                                            );
-                                            ui.painter().rect_stroke(
-                                                tile_r,
-                                                8,
-                                                Stroke::new(1.0_f32, MINT.gamma_multiply(0.28)),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                            paint_vec_icon(
-                                                ui.painter(),
-                                                tile_r.shrink(7.0),
-                                                VecIcon::Grid,
-                                                MINT,
-                                            );
+                                        let favorite = favorites.contains(&index);
+                                        if compact_pill_button(
+                                            ui,
+                                            if favorite { "Favorito" } else { "Favoritar" },
+                                            favorite,
+                                            AMBER,
+                                        )
+                                        .on_hover_text(if favorite {
+                                            "Remover dos favoritos da sessão"
+                                        } else {
+                                            "Adicionar aos favoritos da sessão"
+                                        })
+                                        .clicked()
+                                        {
+                                            toggle = Some(index);
                                         }
                                         let text_w = (ui.available_width() - 168.0).max(80.0);
                                         ui.allocate_ui_with_layout(
@@ -582,12 +602,16 @@ impl VectraApp {
                     }
                 });
             if self.apps_loaded && matches.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "Nenhum aplicativo corresponde à busca ou foi fornecido pelo Android.",
-                    )
-                    .color(MUTED),
-                );
+                let message = if only && count == 0 {
+                    "Selecione Todos e clique em Favoritar na atividade desejada."
+                } else {
+                    "Nenhuma atividade corresponde aos filtros."
+                };
+                ui.colored_label(MUTED, message);
+            }
+            if let Some(index) = toggle {
+                self.launchers.toggle_favorite(index);
+                ui.ctx().request_repaint();
             }
             if let Some(app) = open {
                 self.input(DeviceCommand::Launch(app));

@@ -47,7 +47,7 @@ impl VectraApp {
                     "vectra_dev_search" => "Buscar no código",
                     "vectra_dev_diagnostics" => "Diagnóstico sem dados pessoais",
                     "vectra_dev_runtime" => "Estado do supervisor",
-                    "vectra_dev_reload" => "Recarregar build local",
+                    "vectra_dev_reload" => "Reiniciar interface ativa",
                     "vectra_dev_lifecycle" => "Diagnóstico do ciclo de vida",
                     "vectra_dev_files" => "Listar fontes",
                     "vectra_dev_read" => "Ler código",
@@ -143,6 +143,7 @@ impl VectraApp {
         json!({
             "enabled":self.mcp.is_some(), "connected":connected,"state":state,
             "protocol_version":info.protocol,
+            "supervisor_updates":self.mcp.as_ref().and_then(|mcp|mcp.supervisor_updates),
             "client":info.client.as_ref().map(|client|json!({"name":client.name,"title":client.title,"version":client.version,"self_reported":true})),
             "ai":{"client":info.client.as_ref().map(|client|client.label()),"model":Value::Null,"note":"O MCP identifica o cliente, sem informar automaticamente o modelo de IA. Verifique o modelo no cliente."},
             "functions":self.mcp_features(connected).iter().map(|feature|json!({"name":feature.name,"title":feature.title,"enabled":feature.enabled,"reason":feature.reason})).collect::<Vec<_>>()
@@ -214,18 +215,27 @@ impl VectraApp {
                 ))
                 .strong(),
             );
-            ui.label(RichText::new("Modelo de IA: não informado pelo MCP. Confira ou escolha o modelo no cliente conectado. Identidade do cliente declarada por ele.").size(12.0).color(MUTED));
+            ui.label(RichText::new("O cliente informa a própria identidade. Confira o modelo de IA no aplicativo conectado.").size(12.0).color(MUTED));
         } else {
             ui.label("IA conectada: nenhuma.");
             ui.label(RichText::new(if self.mcp.is_some() { "Servidor de desenvolvimento iniciado; aguardando o cliente concluir a conexão MCP." } else { "Para usar IA, conecte um cliente MCP ao executável exclusivo VectraSCG-Dev-MCP.exe com --workspace. Esta edição comum não inicia o servidor." }).size(12.0).color(MUTED));
         }
         ui.add_space(2.0);
-        ui.label(format!(
-            "Funções disponíveis agora: {} de {}",
-            features.iter().filter(|feature| feature.enabled).count(),
-            features.len()
-        ));
-        if self.mcp.is_some() {
+        ui.label(
+            RichText::new(format!(
+                "{} de {} funções disponíveis",
+                features.iter().filter(|feature| feature.enabled).count(),
+                features.len()
+            ))
+            .strong()
+            .color(color),
+        );
+        if let Some(endpoint) = &self.mcp {
+            let supervisor = match endpoint.supervisor_updates {
+                Some(count) => RichText::new(format!("Supervisor {} · Atualização automática · Trocas nesta conexão: {count}",env!("CARGO_PKG_VERSION"))).color(MUTED),
+                None => RichText::new("Conexão antiga. Reconecte o MCP uma vez para ativar a atualização automática do supervisor.").color(AMBER),
+            };
+            ui.label(supervisor.size(12.0));
             ui.label(RichText::new("Código, Cargo e preview pertencem ao desenvolvedor. Controle, imagens e arquivos Android dependem das autorizações manuais desta sessão.").size(12.0).color(MUTED));
         }
         if self.mcp.is_none() {
@@ -483,6 +493,7 @@ mod tests {
         let (_tx, calls) = mpsc::sync_channel(16);
         let connection = Arc::new(Mutex::new(ConnectionInfo::default()));
         app.mcp = Some(mcp::Endpoint {
+            supervisor_updates: Some(3),
             repaint: Arc::new(std::sync::Mutex::new(Some(ctx.clone()))),
             workspace: fixture.dir.clone(),
             calls,
@@ -501,6 +512,7 @@ mod tests {
         };
         let snapshot = app.mcp_snapshot();
         assert_eq!(snapshot["client"]["name"], "test-client");
+        assert_eq!(snapshot["supervisor_updates"], 3);
         assert_eq!(snapshot["ai"]["client"], "IA de teste");
         assert!(snapshot["ai"]["model"].is_null());
         let enabled = |app: &VectraApp, name: &str| -> bool {
@@ -561,6 +573,7 @@ mod tests {
             if index == 1 {
                 let (_tx, calls) = mpsc::sync_channel(16);
                 app.mcp = Some(mcp::Endpoint {
+                    supervisor_updates: None,
                     repaint: Arc::new(std::sync::Mutex::new(Some(ctx.clone()))),
                     workspace: fixture.dir.clone(),
                     calls,

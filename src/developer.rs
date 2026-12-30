@@ -455,7 +455,10 @@ pub fn encode_frame(image: &eframe::egui::ColorImage) -> Result<Value, String> {
 
 pub fn from_args() -> Result<Arc<Workspace>, String> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "--mcp-worker") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--mcp-worker" || arg == "--mcp-supervisor")
+    {
         args.remove(0);
     }
     if args.len() != 2 || args[0] != "--workspace" {

@@ -231,7 +231,7 @@ mod platform {
     struct FrameFollower {
         position: Arc<Mutex<Option<[i32; 2]>>>,
         failed: Arc<AtomicBool>,
-        stop: mpsc::Sender<()>,
+        wake: Option<mpsc::SyncSender<()>>,
         worker: Option<thread::JoinHandle<()>>,
     }
 
@@ -241,7 +241,7 @@ mod platform {
             let failed = Arc::new(AtomicBool::new(false));
             let shared = position.clone();
             let failure = failed.clone();
-            let (stop, rx) = mpsc::channel();
+            let (wake, rx) = mpsc::sync_channel(1);
             let child_handle = hwnd as usize;
             let parent_handle = parent as usize;
             let owner_pid = std::process::id();
@@ -249,15 +249,26 @@ mod platform {
                 let hwnd = child_handle as HWND;
                 let parent = parent_handle as HWND;
                 let mut last = None;
-                while matches!(
-                    rx.recv_timeout(Duration::from_millis(10)),
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                ) {
+                let mut tracking = false;
+                loop {
+                    // Sem vídeo na página, somente a retomada ou o fechamento do canal
+                    // acorda esta thread. O sinal não carrega coordenadas antigas.
+                    if tracking {
+                        if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                            rx.recv_timeout(Duration::from_millis(10))
+                        {
+                            break;
+                        }
+                    } else if rx.recv().is_err() {
+                        break;
+                    }
                     let position = match shared.lock() {
                         Ok(position) => *position,
                         Err(_) => break,
                     };
+                    tracking = position.is_some();
                     let Some([x, y]) = position else {
+                        last = None;
                         continue;
                     };
                     // O loop nativo de mover a janela pode bloquear o redraw egui.
@@ -302,19 +313,54 @@ mod platform {
             Self {
                 position,
                 failed,
-                stop,
+                wake: Some(wake),
                 worker: Some(worker),
             }
+        }
+
+        fn set_position(&self, next: Option<[i32; 2]>) -> Result<(), String> {
+            let mut position = self
+                .position
+                .lock()
+                .map_err(|_| "Falha ao atualizar a posição do vídeo")?;
+            let resume = position.is_none() && next.is_some();
+            *position = next;
+            drop(position);
+            // Se o canal já estiver cheio, o sinal pendente lerá a posição mais recente.
+            if resume
+                && let Some(wake) = &self.wake
+                && let Err(mpsc::TrySendError::Disconnected(_)) = wake.try_send(())
+            {
+                return Err("O acompanhamento da moldura foi encerrado.".into());
+            }
+            Ok(())
         }
     }
 
     impl Drop for FrameFollower {
         fn drop(&mut self) {
-            let _ = self.stop.send(());
+            self.wake.take();
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();
             }
         }
+    }
+
+    fn video_bounds(rect: Rect, scale: f32, client: RECT) -> Option<[i32; 4]> {
+        // O recorte do egui_glow arredonda as quatro bordas. Arredondar o tamanho
+        // separadamente pode deslocar a borda direita ou inferior em um pixel.
+        if !scale.is_finite() || scale <= 0.0 || !rect.is_positive() || !rect.size().is_finite() {
+            return None;
+        }
+        let pixel = |point: f32| (point * scale).round() as i32;
+        let x = pixel(rect.min.x).max(0);
+        let y = pixel(rect.min.y).max(0);
+        let right = pixel(rect.max.x).min(client.right);
+        let bottom = pixel(rect.max.y).min(client.bottom);
+        if x >= right || y >= bottom {
+            return None;
+        }
+        Some([x, y, right - x, bottom - y])
     }
 
     pub struct MirrorWindow {
@@ -422,28 +468,24 @@ mod platform {
                 if self.follower.failed.load(Ordering::SeqCst) {
                     return Err("O Windows não conseguiu acompanhar a posição da moldura.".into());
                 }
-                let mut client = RECT::default();
-                let x = (rect.min.x * pixels_per_point).round() as i32;
-                let y = (rect.min.y * pixels_per_point).round() as i32;
                 let parent_hidden = IsIconic(self.parent) != 0 || IsWindowVisible(self.parent) == 0;
-                let hide = !show || parent_hidden || {
+                let bounds = if !show || parent_hidden {
+                    None
+                } else {
+                    let mut client = RECT::default();
                     if GetClientRect(self.parent, &mut client) == 0 {
                         return Err("Não foi possível medir a janela.".into());
                     }
-                    client.right <= x || client.bottom <= y
+                    video_bounds(rect, pixels_per_point, client)
                 };
                 // Ocultar preserva a geometria do renderer: não redimensiona para 1 × 1 nem usa (-32000, -32000).
-                if hide {
+                let Some([x, y, w, h]) = bounds else {
                     if parent_hidden {
                         let _ = self.release_input();
                     } else {
                         self.release_input()?;
                     }
-                    *self
-                        .follower
-                        .position
-                        .lock()
-                        .map_err(|_| "Falha ao ocultar a posição do vídeo")? = None;
+                    self.follower.set_position(None)?;
                     if self.visible {
                         if IsWindowVisible(self.hwnd) != 0
                             && ShowWindowAsync(self.hwnd, SW_HIDE) == 0
@@ -453,27 +495,16 @@ mod platform {
                         self.visible = false;
                     }
                     return Ok(());
-                }
-                let w = ((rect.width() * pixels_per_point).round() as i32)
-                    .min(client.right - x)
-                    .max(1);
-                let h = ((rect.height() * pixels_per_point).round() as i32)
-                    .min(client.bottom - y)
-                    .max(1);
-                let position = [x, y, w, h];
-                *self
-                    .follower
-                    .position
-                    .lock()
-                    .map_err(|_| "Falha ao atualizar a posição do vídeo")? = Some([x, y]);
+                };
+                self.follower.set_position(Some([x, y]))?;
                 let mut origin = POINT { x, y };
                 if ClientToScreen(self.parent, &mut origin) == 0 {
                     return Err("Não foi possível localizar a moldura na tela.".into());
                 }
-                let position = [origin.x, origin.y, position[2], position[3]];
+                let position = [origin.x, origin.y, w, h];
                 let mut child_rect = RECT::default();
-                GetClientRect(self.hwnd, &mut child_rect);
                 if self.last_rect != Some(position)
+                    || GetClientRect(self.hwnd, &mut child_rect) == 0
                     || child_rect.right != w
                     || child_rect.bottom != h
                 {
@@ -881,6 +912,75 @@ mod platform {
                 "Um handle reutilizado por outro processo não pertence à sessão"
             );
             drop(mirror);
+        }
+
+        #[test]
+        fn follower_coalesces_resumes_and_disconnects_while_hidden() {
+            let (wake, rx) = mpsc::sync_channel(1);
+            let follower = FrameFollower {
+                position: Arc::new(Mutex::new(None)),
+                failed: Arc::new(AtomicBool::new(false)),
+                wake: Some(wake),
+                worker: None,
+            };
+            follower.set_position(None).unwrap();
+            assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+            follower.set_position(Some([1, 2])).unwrap();
+            follower.set_position(None).unwrap();
+            follower.set_position(Some([3, 4])).unwrap();
+            assert_eq!(rx.try_recv(), Ok(()));
+            assert_eq!(*follower.position.lock().unwrap(), Some([3, 4]));
+            follower.set_position(Some([5, 6])).unwrap();
+            follower.set_position(None).unwrap();
+            assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+            drop(follower);
+            assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        }
+
+        #[test]
+        fn empty_video_intersections_do_not_request_a_one_pixel_window() {
+            let client = RECT {
+                right: 400,
+                bottom: 600,
+                ..Default::default()
+            };
+            for (x, y) in [(-100.0, 20.0), (20.0, -100.0), (320.0, 0.0), (0.0, 480.0)] {
+                let rect =
+                    Rect::from_min_size(eframe::egui::pos2(x, y), eframe::egui::Vec2::splat(100.0));
+                assert_eq!(video_bounds(rect, 1.25, client), None, "{rect:?}");
+            }
+        }
+
+        #[test]
+        fn video_rounds_each_edge_at_fractional_dpi_and_clips_to_the_host() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+            let title = format!("Vectra-dpi-{}", std::process::id());
+            let parent = TestWindow::new("Vectra-dpi-host");
+            let child = TestWindow::new(&title);
+            let mut mirror = MirrorWindow::attach_to_parent(std::process::id(), &title, parent.0)
+                .unwrap()
+                .unwrap();
+            for (x, y, expected) in [(5.0, 7.0, [6, 9, 127, 187]), (-4.0, -8.0, [0, 0, 121, 178])] {
+                let rect =
+                    Rect::from_min_size(eframe::egui::pos2(x, y), eframe::egui::vec2(101.0, 150.0));
+                mirror.place(rect, 1.25, true).unwrap();
+                let mut origin = POINT::default();
+                let mut actual = RECT::default();
+                // Os dois HWND de teste vivem até o fim da função. Os buffers são locais.
+                unsafe {
+                    assert_ne!(ClientToScreen(parent.0, &mut origin), 0);
+                    assert_ne!(GetWindowRect(child.0, &mut actual), 0);
+                }
+                assert_eq!(
+                    [
+                        actual.left - origin.x,
+                        actual.top - origin.y,
+                        actual.right - actual.left,
+                        actual.bottom - actual.top
+                    ],
+                    expected
+                );
+            }
         }
 
         #[test]

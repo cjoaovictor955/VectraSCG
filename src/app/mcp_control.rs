@@ -143,12 +143,17 @@ impl VectraApp {
         {
             return Err("ID de chassi desconhecido.".into());
         }
-        if page == PreviewPage::Quick && compact == Some(true) {
-            return Err("Busca rápida exige o painel completo e a galeria fechada.".into());
+        let full_panel = matches!(page, PreviewPage::Quick | PreviewPage::Gestures);
+        if full_panel && compact == Some(true) {
+            return Err("Esta página exige o painel completo e a galeria fechada.".into());
         }
         if matches!(
             page,
-            PreviewPage::Quick | PreviewPage::Mcp | PreviewPage::Ai | PreviewPage::AiChat
+            PreviewPage::Quick
+                | PreviewPage::Gestures
+                | PreviewPage::Mcp
+                | PreviewPage::Ai
+                | PreviewPage::AiChat
         ) && design.as_deref() == Some("gallery")
         {
             return Err("A galeria de chassis não pode ser aberta junto com outro diálogo.".into());
@@ -157,7 +162,7 @@ impl VectraApp {
         let selected = match page {
             PreviewPage::Mirror => Page::Mirror,
             PreviewPage::Connections => Page::Connections,
-            PreviewPage::Commands => Page::Commands,
+            PreviewPage::Commands | PreviewPage::Gestures => Page::Commands,
             PreviewPage::Broken => Page::Broken,
             PreviewPage::Privacy => Page::Privacy,
             PreviewPage::History | PreviewPage::Quick => self.page,
@@ -167,11 +172,7 @@ impl VectraApp {
             PreviewPage::Files => Page::Files,
             PreviewPage::Device => Page::Device,
         };
-        let compact = if page == PreviewPage::Quick {
-            Some(false)
-        } else {
-            compact
-        };
+        let compact = if full_panel { Some(false) } else { compact };
         if let Some(compact) = compact
             && compact != self.view.compact
         {
@@ -188,6 +189,9 @@ impl VectraApp {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         self.navigate_to(selected);
+        if matches!(page, PreviewPage::Gestures | PreviewPage::Commands) {
+            self.gestures_open = page == PreviewPage::Gestures;
+        }
         self.quick_search = None;
         self.show_mcp = page == PreviewPage::Mcp;
         self.ai.open = matches!(page, PreviewPage::Ai | PreviewPage::AiChat);
@@ -357,6 +361,7 @@ mod tests {
         let mut app = VectraApp::create(&ctx, Bridge::with_tools(fixture.tools()), fixture.tools());
         let (_tx, calls) = mpsc::sync_channel(16);
         app.mcp = Some(mcp::Endpoint {
+            supervisor_updates: None,
             repaint: Arc::new(std::sync::Mutex::new(Some(ctx.clone()))),
             calls,
             alive: Arc::new(AtomicBool::new(true)),
@@ -455,6 +460,7 @@ mod tests {
             scrcpy: None,
         };
         let mut app = VectraApp::create(&ctx, Bridge::with_tools(tools.clone()), tools);
+        assert_eq!(app.diagnostics()["mcp"]["reload_ready"], true);
         for state in 0..3 {
             app.consent = state == 0;
             app.busy = state == 1;
@@ -471,6 +477,7 @@ mod tests {
                 since: Instant::now(),
                 input_mode: InputMode::Hid,
             });
+            assert_eq!(app.diagnostics()["mcp"]["reload_ready"], false);
             let (reply, rx) = std::sync::mpsc::channel();
             app.handle_mcp(
                 Call {

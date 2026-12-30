@@ -9,8 +9,16 @@ pub enum Key {
     Power,
     VolumeUp,
     VolumeDown,
+    Up,
+    Down,
+    Left,
+    Right,
+    Tab,
     Enter,
+    Escape,
+    /// KEYCODE_DEL do Android é Backspace, que apaga antes do cursor.
     Delete,
+    ForwardDelete,
     Wake,
     Mute,
     PlayPause,
@@ -28,8 +36,15 @@ impl Key {
             Self::Power => "26",
             Self::VolumeUp => "24",
             Self::VolumeDown => "25",
+            Self::Up => "19",
+            Self::Down => "20",
+            Self::Left => "21",
+            Self::Right => "22",
+            Self::Tab => "61",
             Self::Enter => "66",
+            Self::Escape => "111",
             Self::Delete => "67",
+            Self::ForwardDelete => "112",
             Self::Wake => "224",
             Self::Mute => "164",
             Self::PlayPause => "85",
@@ -153,8 +168,15 @@ pub fn parse(input: &str) -> Result<DeviceCommand, String> {
         "energia" => Some(Key::Power),
         "volume+" => Some(Key::VolumeUp),
         "volume-" => Some(Key::VolumeDown),
+        "cima" => Some(Key::Up),
+        "baixo" => Some(Key::Down),
+        "esquerda" => Some(Key::Left),
+        "direita" => Some(Key::Right),
+        "tab" => Some(Key::Tab),
         "enter" => Some(Key::Enter),
-        "apagar" => Some(Key::Delete),
+        "esc" => Some(Key::Escape),
+        "apagar" | "backspace" => Some(Key::Delete),
+        "delete" => Some(Key::ForwardDelete),
         "acordar" => Some(Key::Wake),
         "mudo" => Some(Key::Mute),
         "reproduzir" => Some(Key::PlayPause),
@@ -185,7 +207,7 @@ pub fn parse(input: &str) -> Result<DeviceCommand, String> {
             }
             Ok(DeviceCommand::Swipe { from: (number(0)?, number(1)?), to: (number(2)?, number(3)?), duration })
         }
-        _ => Err("Comando inválido. Use voltar, inicio, recentes, energia, acordar, volume+, volume-, mudo, reproduzir, anterior, proxima, parar-midia, teclado, enter, apagar, toque X Y, arraste X1 Y1 X2 Y2 [ms] ou texto MENSAGEM.".into()),
+        _ => Err("Comando inválido. Use voltar, inicio, recentes, energia, acordar, volume+, volume-, mudo, reproduzir, anterior, proxima, parar-midia, teclado, cima, baixo, esquerda, direita, tab, enter, esc, apagar (backspace), delete, toque X Y, arraste X1 Y1 X2 Y2 [ms] ou texto MENSAGEM.".into()),
     }
 }
 
@@ -208,6 +230,46 @@ mod tests {
             ]
         );
         assert!(parse("teclado ; reboot").is_err());
+    }
+
+    #[test]
+    fn keyboard_commands_send_one_fixed_android_keyevent() {
+        for (verb, key, code) in [
+            ("cima", Key::Up, "19"),
+            ("baixo", Key::Down, "20"),
+            ("esquerda", Key::Left, "21"),
+            ("direita", Key::Right, "22"),
+            ("tab", Key::Tab, "61"),
+            ("enter", Key::Enter, "66"),
+            ("apagar", Key::Delete, "67"),
+            ("backspace", Key::Delete, "67"),
+            ("esc", Key::Escape, "111"),
+            ("delete", Key::ForwardDelete, "112"),
+        ] {
+            let command = parse(verb).unwrap();
+            assert_eq!(command, DeviceCommand::Key(key), "{verb}");
+            assert_eq!(
+                command.arguments(),
+                ["shell", "input", "keyevent", code],
+                "{verb}"
+            );
+            assert!(!command.opens_activity(), "{verb}");
+        }
+    }
+
+    #[test]
+    fn keyboard_commands_reject_arguments_and_raw_keycodes() {
+        for input in [
+            "cima 2",
+            "direita;reboot",
+            "tab enter",
+            "esc\nvoltar",
+            "delete ; reboot",
+            "keyevent 19",
+            "19",
+        ] {
+            assert!(parse(input).is_err(), "{input}");
+        }
     }
 
     #[test]

@@ -22,12 +22,115 @@ pub(super) struct ToolWait {
 }
 const AI_KEY_ID: &str = "ai_api_key_input";
 const AI_PROMPT_ID: &str = "ai_prompt_input";
+const AI_FILTER_ID: &str = "ai_model_filter";
+const AI_MODEL_ID: &str = "ai_model_input";
+const PROMPT_LIMIT: usize = 8192;
+const PROMPT_STARTERS: [(&str, &str); 3] = [
+    (
+        "USB",
+        "O Android não aparece por USB. O que devo verificar no cabo, no PC e no aparelho antes de tentar novamente?",
+    ),
+    (
+        "Wi-Fi",
+        "Como diferenciar a porta de pareamento da porta de conexão na depuração sem fio do Android?",
+    ),
+    (
+        "Vídeo",
+        "O espelhamento está lento. Como ajustar resolução, FPS e taxa de vídeo para reduzir o atraso sem perder legibilidade?",
+    ),
+];
 
-fn clear_ai_editor_state(ctx: &egui::Context) {
-    ctx.data_mut(|data| {
-        data.remove::<egui::text_edit::TextEditState>(egui::Id::new(AI_KEY_ID));
-        data.remove::<egui::text_edit::TextEditState>(egui::Id::new(AI_PROMPT_ID));
-    });
+fn clear_editor(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(egui::Id::new(id)));
+}
+
+#[derive(Default)]
+struct ModelCatalog {
+    ids: Vec<String>,
+    filter: String,
+    matches: Vec<usize>,
+}
+
+impl ModelCatalog {
+    fn replace(&mut self, ids: Vec<String>) {
+        self.ids = ids;
+        self.refilter();
+    }
+
+    fn refilter(&mut self) {
+        let folded = self.filter.to_lowercase();
+        let terms: Vec<_> = folded.split_whitespace().collect();
+        self.matches.clear();
+        if terms.is_empty() {
+            self.matches.extend(0..self.ids.len());
+            return;
+        }
+        for (index, id) in self.ids.iter().enumerate() {
+            let id = id.to_lowercase();
+            if terms.iter().all(|term| id.contains(*term)) {
+                self.matches.push(index);
+            }
+        }
+    }
+
+    fn picker(&mut self, ui: &mut egui::Ui, selected: &mut String) -> bool {
+        if self.ids.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            let mut edited = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .id(egui::Id::new(AI_FILTER_ID))
+                        .hint_text("Filtrar por palavras do ID")
+                        .char_limit(128),
+                )
+                .changed();
+            if ui
+                .add_enabled(!self.filter.is_empty(), egui::Button::new("Limpar filtro"))
+                .clicked()
+            {
+                self.filter.clear();
+                clear_editor(ui.ctx(), AI_FILTER_ID);
+                edited = true;
+            }
+            if edited {
+                self.refilter();
+            }
+            ui.label(format!(
+                "{} de {} modelos",
+                self.matches.len(),
+                self.ids.len()
+            ));
+        });
+        if self.matches.is_empty() {
+            ui.label(
+                "Nenhum modelo corresponde ao filtro. Tente menos palavras ou informe o ID abaixo.",
+            );
+            return false;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("ai_model_list")
+            .max_height(124.0)
+            .show_rows(ui, 26.0, self.matches.len(), |ui, range| {
+                for &index in &self.matches[range] {
+                    let id = &self.ids[index];
+                    let current = selected.as_str() == id.as_str();
+                    let button = egui::Button::selectable(current, id.as_str()).truncate();
+                    if ui
+                        .add_sized([ui.available_width(), 26.0], button)
+                        .on_hover_text(id)
+                        .clicked()
+                        && !current
+                    {
+                        selected.clone_from(id);
+                        changed = true;
+                    }
+                }
+            });
+        changed
+    }
 }
 enum AiRequest {
     Models,
@@ -45,8 +148,7 @@ pub(super) struct AiState {
     pub open: bool,
     pub(super) configure: bool,
     preset: usize,
-    model_filter: String,
-    models: Vec<String>,
+    models: ModelCatalog,
     messages: Vec<Value>,
     display: VecDeque<(String, String)>,
     prompt: String,
@@ -74,8 +176,7 @@ impl Default for AiState {
             open: false,
             configure: true,
             preset: 0,
-            model_filter: String::new(),
-            models: Vec::new(),
+            models: ModelCatalog::default(),
             messages: Vec::new(),
             display: VecDeque::new(),
             prompt: String::new(),
@@ -102,6 +203,78 @@ impl Drop for AiState {
     }
 }
 impl AiState {
+    fn fill_draft(&mut self, text: &str) -> bool {
+        if self.busy() || self.continuation_pending || !self.prompt.is_empty() {
+            return false;
+        }
+        self.prompt.push_str(text);
+        true
+    }
+
+    fn clear_draft(&mut self, ctx: &egui::Context) {
+        ai::scrub_string(&mut self.prompt);
+        clear_editor(ctx, AI_PROMPT_ID);
+    }
+
+    fn draft_editor(&mut self, ui: &mut egui::Ui, can_send: bool) -> bool {
+        let idle = !self.busy();
+        let mut focus = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Sugestões de rascunho");
+            for (label, text) in PROMPT_STARTERS {
+                if ui
+                    .add_enabled(idle && self.prompt.is_empty(), egui::Button::new(label))
+                    .on_hover_text(text)
+                    .clicked()
+                {
+                    focus = self.fill_draft(text);
+                }
+            }
+        });
+        let editor = ui.add_enabled(
+            idle,
+            egui::TextEdit::multiline(&mut self.prompt)
+                .id(egui::Id::new(AI_PROMPT_ID))
+                .hint_text("Mensagem para a IA")
+                .char_limit(PROMPT_LIMIT)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        if focus {
+            editor.request_focus();
+        }
+        ui.horizontal_wrapped(|ui| {
+            let send = ui
+                .add_enabled(
+                    can_send && !self.prompt.trim().is_empty(),
+                    egui::Button::new("Enviar mensagem"),
+                )
+                .clicked();
+            if ui
+                .add_enabled(
+                    idle && !self.prompt.is_empty(),
+                    egui::Button::new("Limpar rascunho"),
+                )
+                .clicked()
+            {
+                self.clear_draft(ui.ctx());
+            }
+            ui.label(format!(
+                "{} / {PROMPT_LIMIT} caracteres",
+                self.prompt.chars().count()
+            ));
+            send
+        })
+        .inner
+    }
+
+    fn forget_models(&mut self, ctx: &egui::Context) {
+        self.config.model.clear();
+        self.models = ModelCatalog::default();
+        clear_editor(ctx, AI_FILTER_ID);
+        clear_editor(ctx, AI_MODEL_ID);
+    }
+
     pub fn busy(&self) -> bool {
         self.network.is_some()
             || self.tool.is_some()
@@ -142,17 +315,16 @@ impl AiState {
     }
     pub(super) fn on_android_session_ended(&mut self, ctx: &egui::Context) {
         self.clear_conversation();
-        ai::scrub_string(&mut self.prompt);
-        clear_ai_editor_state(ctx);
+        self.clear_draft(ctx);
+        clear_editor(ctx, AI_KEY_ID);
         self.status = "Sessão Android encerrada; conversa e permissões limpas.".into();
     }
     fn disconnect(&mut self, ctx: &egui::Context) {
         self.clear_conversation();
         ai::scrub_string(&mut self.config.key);
-        self.config.model.clear();
-        self.models.clear();
-        ai::scrub_string(&mut self.prompt);
-        clear_ai_editor_state(ctx);
+        self.forget_models(ctx);
+        self.clear_draft(ctx);
+        clear_editor(ctx, AI_KEY_ID);
         self.status = "Chave e conversa removidas da sessão.".into();
     }
     fn finish_result(&mut self, call: Proposal, result: Value) {
@@ -328,10 +500,10 @@ impl VectraApp {
             if !self.ai.token.load(Ordering::SeqCst) {
                 match reply {
                     Ok(Ok(Reply::Models(models))) => {
-                        self.ai.models = models;
+                        self.ai.models.replace(models);
                         self.ai.status = format!(
                             "{} modelos retornados pela API. Listagem não garante quota ou ferramentas.",
-                            self.ai.models.len()
+                            self.ai.models.ids.len()
                         );
                     }
                     Ok(Ok(Reply::Turn(turn))) => {
@@ -340,12 +512,7 @@ impl VectraApp {
                                 .messages
                                 .push(ai::user_message(self.ai.config.protocol, text));
                             self.ai.note("Você", text);
-                            ai::scrub_string(&mut self.ai.prompt);
-                            ctx.data_mut(|data| {
-                                data.remove::<egui::text_edit::TextEditState>(egui::Id::new(
-                                    AI_PROMPT_ID,
-                                ));
-                            });
+                            self.ai.clear_draft(ctx);
                         }
                         self.ai.continuation_pending = false;
                         self.ai.messages.push(turn.assistant);
@@ -585,23 +752,17 @@ impl VectraApp {
                     if origin_changed || changed {
                         if origin_changed {
                             ai::scrub_string(&mut self.ai.config.key);
-                            clear_ai_editor_state(ctx);
-                        } else {
-                            ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(egui::Id::new(AI_PROMPT_ID)));
+                            clear_editor(ctx, AI_KEY_ID);
                         }
-                        ai::scrub_string(&mut self.ai.prompt);
-                        self.ai.models.clear();self.ai.config.model.clear();self.ai.clear_conversation();
+                        self.ai.clear_draft(ctx);
+                        self.ai.forget_models(ctx);
+                        self.ai.clear_conversation();
                     }
                     if ui.button("Consultar modelos desta API").clicked(){self.ai.token=ai::cancel_token();self.ai_network(ctx,AiRequest::Models);}
-                    ui.add(egui::TextEdit::singleline(&mut self.ai.model_filter).hint_text("Filtrar lista de modelos").char_limit(128));
-                    let filter=self.ai.model_filter.to_lowercase();
-                    let mut model_selected=false;
-                    egui::ComboBox::from_label("Modelos retornados").selected_text(if self.ai.config.model.is_empty(){"Selecione um modelo"}else{&self.ai.config.model}).width(330.0).show_ui(ui,|ui|{
-                        for model in self.ai.models.iter().filter(|m|m.to_lowercase().contains(&filter)) {model_selected|=ui.selectable_value(&mut self.ai.config.model,model.clone(),model).changed();}
-                    });
+                    let model_selected = self.ai.models.picker(ui, &mut self.ai.config.model);
                     ui.add(egui::Slider::new(&mut self.ai.config.max_tokens,128..=16384).text("Limite de tokens de saída (custo varia por modelo)"));
                     ui.label("ID do modelo (também aceita entrada manual):");
-                    let model_changed=ui.add(egui::TextEdit::singleline(&mut self.ai.config.model).char_limit(256).desired_width(f32::INFINITY)).changed();
+                    let model_changed=ui.add(egui::TextEdit::singleline(&mut self.ai.config.model).id(egui::Id::new(AI_MODEL_ID)).char_limit(256).desired_width(f32::INFINITY)).changed();
                     if model_selected||model_changed {self.ai.clear_conversation();}
                 });
                 ui.label(RichText::new(&self.ai.status).color(AMBER));
@@ -656,17 +817,11 @@ impl VectraApp {
                         .on_hover_text("Reenvia os resultados aprovados à API. O provedor pode cobrar pela nova requisição.").clicked() {
                         self.ai_network(ctx, AiRequest::Continue);
                     }
-                } else {
-                    ui.add_enabled(
-                        !self.ai.busy(),
-                        egui::TextEdit::multiline(&mut self.ai.prompt).id(egui::Id::new(AI_PROMPT_ID)).hint_text("Mensagem para a IA").char_limit(8192).desired_rows(3).desired_width(f32::INFINITY),
-                    );
-                    if ui.add_enabled(can_send && !self.ai.prompt.trim().is_empty(), egui::Button::new("Enviar mensagem")).clicked() {
-                        let prompt = self.ai.prompt.trim().to_owned();
-                        self.ai.token = ai::cancel_token();
-                        self.ai.rounds = 0;
-                        self.ai_network(ctx, AiRequest::Prompt(prompt));
-                    }
+                } else if self.ai.draft_editor(ui, can_send) {
+                    let prompt = self.ai.prompt.trim().to_owned();
+                    self.ai.token = ai::cancel_token();
+                    self.ai.rounds = 0;
+                    self.ai_network(ctx, AiRequest::Prompt(prompt));
                 }
                 }
                 if self.ai.network.is_some()||self.ai.tool.is_some() {ui.spinner();ctx.request_repaint_after(Duration::from_millis(100));}
@@ -680,6 +835,67 @@ impl VectraApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_search_preserves_ids_and_refreshes_matches_on_replacement() {
+        let mut catalog = ModelCatalog::default();
+        catalog.replace(vec!["Ágil/Pro-2".into(), "Ágil".into(), "Pro-2".into()]);
+        assert_eq!(catalog.matches, [0, 1, 2]);
+        catalog.filter = "  PRO-2  ágil  ".into();
+        catalog.refilter();
+        assert_eq!(catalog.matches, [0]);
+        assert_eq!(catalog.ids[0], "Ágil/Pro-2");
+        catalog.replace(vec!["Ágil".into()]);
+        assert!(catalog.matches.is_empty());
+        catalog.filter.clear();
+        catalog.refilter();
+        assert_eq!(catalog.matches, [0]);
+    }
+
+    #[test]
+    fn disconnect_forgets_the_catalog_and_editor_history() {
+        let ctx = egui::Context::default();
+        let mut state = AiState::default();
+        state.config.model = "fixture".into();
+        state.models.filter = "fix".into();
+        state.models.replace(vec!["fixture".into()]);
+        state.fill_draft(PROMPT_STARTERS[0].1);
+        let ids = [AI_MODEL_ID, AI_FILTER_ID, AI_PROMPT_ID];
+        for id in ids {
+            egui::text_edit::TextEditState::default().store(&ctx, egui::Id::new(id));
+        }
+        state.disconnect(&ctx);
+        assert!(state.models.ids.is_empty() && state.models.matches.is_empty());
+        assert!(state.models.filter.is_empty() && state.config.model.is_empty());
+        assert!(state.prompt.is_empty());
+        for id in ids {
+            assert!(egui::text_edit::TextEditState::load(&ctx, egui::Id::new(id)).is_none());
+        }
+    }
+
+    #[test]
+    fn suggestions_only_fill_empty_idle_drafts_and_never_send() {
+        let ctx = egui::Context::default();
+        let mut state = AiState::default();
+        let first = PROMPT_STARTERS[0].1;
+        assert!(state.fill_draft(first));
+        assert!(!state.fill_draft(PROMPT_STARTERS[1].1));
+        assert_eq!(state.prompt, first);
+        assert!(state.blocks_reload());
+        assert!(!state.busy() && !state.consent && state.messages.is_empty());
+        state.clear_draft(&ctx);
+        assert!(state.prompt.is_empty() && !state.blocks_reload());
+        state.continuation_pending = true;
+        assert!(!state.fill_draft(first));
+        state.continuation_pending = false;
+        let (_tx, rx) = mpsc::channel();
+        state.network = Some(NetworkWait {
+            request: AiRequest::Models,
+            rx,
+        });
+        assert!(!state.fill_draft(first));
+    }
+
     #[test]
     fn permissions_default_off_and_unknown_tools_are_never_authorized() {
         let ctx = egui::Context::default();

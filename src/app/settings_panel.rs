@@ -1,5 +1,47 @@
 //! Preferências e ferramentas para a próxima sessão; sem I/O ADB na UI.
 use super::*;
+use crate::video::{MAX_BITRATE_MBPS, rate_for_budget};
+
+fn video_budget_controls(ui: &mut egui::Ui, options: &mut SessionOptions) {
+    let duration = options.session_limit.unwrap_or(Duration::from_secs(60));
+    let minutes = duration.as_secs() / 60;
+    let id = ui.make_persistent_id(("video_budget_mb", duration));
+    let quality = options.quality;
+    let estimate = |rate| quality.video_budget_mb(Some(rate), duration);
+    let max_mb = estimate(MAX_BITRATE_MBPS).ceil() as u32;
+    let mut target = ui
+        .data(|data| data.get_temp::<u32>(id))
+        .unwrap_or_else(|| options.video_budget_mb(duration).ceil() as u32);
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::Slider::new(&mut target, 1..=max_mb).text(format!("MB em {minutes} min")))
+            .changed()
+        {
+            ui.data_mut(|data| data.insert_temp(id, target));
+        }
+        if let Some(rate) = rate_for_budget(target, duration) {
+            let mb = format!("{:.1}", estimate(rate)).replace('.', ",");
+            if rate == options.target_mbps() {
+                ui.label(format!("Taxa atual · {rate} Mb/s ≈ {mb} MB"));
+            } else if ui
+                .button(format!("Aplicar {rate} Mb/s ≈ {mb} MB"))
+                .clicked()
+            {
+                options.bitrate_mbps = Some(rate);
+                ui.ctx().request_repaint();
+            }
+        } else {
+            let minimum = format!("{:.1}", estimate(1)).replace('.', ",");
+            ui.label(
+                RichText::new(format!(
+                    "A 1 Mb/s, são {minimum} MB. Reduza o prazo ou aumente a meta."
+                ))
+                .color(AMBER),
+            );
+        }
+    });
+    ui.label(RichText::new("A meta sugere uma taxa de vídeo. O tráfego real pode ultrapassá-la. Sem temporizador, a estimativa vale por minuto.").size(11.5).color(MUTED));
+}
 
 fn video_comparison(ui: &mut egui::Ui, options: &SessionOptions) {
     let duration = options.session_limit.unwrap_or(Duration::from_secs(60));
@@ -44,8 +86,11 @@ impl VectraApp {
                     .show_ui(ui, |ui| {
                         for quality in [
                             Quality::Minimal,
+                            Quality::Compact,
                             Quality::Light,
+                            Quality::Medium,
                             Quality::Balanced,
+                            Quality::Fine,
                             Quality::Sharp,
                         ] {
                             ui.selectable_value(
@@ -78,7 +123,7 @@ impl VectraApp {
                             None,
                             "Usar taxa do perfil",
                         );
-                        for rate in [1, 2, 4, 6, 8, 12, 16, 24, 32] {
+                        for rate in 1..=MAX_BITRATE_MBPS {
                             ui.selectable_value(
                                 &mut self.options.bitrate_mbps,
                                 Some(rate),
@@ -93,8 +138,13 @@ impl VectraApp {
                     .show_ui(ui, |ui| {
                         for value in [
                             FrameRate::Fps5,
+                            FrameRate::Fps10,
                             FrameRate::Fps15,
+                            FrameRate::Fps20,
+                            FrameRate::Fps24,
                             FrameRate::Fps30,
+                            FrameRate::Fps45,
+                            FrameRate::Fps48,
                             FrameRate::Fps60,
                             FrameRate::Fps90,
                             FrameRate::Fps120,
@@ -221,7 +271,7 @@ impl VectraApp {
                     }
                 });
                 ui.label(
-                    RichText::new("Mínimo reduz o vídeo para 480 px e 15 FPS. Leitura mantém 720 px e limita a 5 FPS para textos e telas quase paradas. Os perfis preservam o codec e as permissões.")
+                    RichText::new("Mínimo usa 480 px a 15 FPS. Leitura usa 720 px a 5 FPS. Navegação usa 960 px a 24 FPS e Alta fluidez solicita 1280 px a 90 FPS. Os perfis restauram a taxa sugerida e preservam o codec e as permissões.")
                         .size(12.0)
                         .color(MUTED),
                 );
@@ -244,6 +294,8 @@ impl VectraApp {
                             self.video_controls(ui);
                             video_comparison(ui, &self.options);
                         }
+                        ui.add_space(8.0);
+                        video_budget_controls(ui, &mut self.options);
                     });
                 if self.options.codec != Codec::H264 {
                     ui.add_space(6.0);

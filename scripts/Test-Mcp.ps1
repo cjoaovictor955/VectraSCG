@@ -3,13 +3,16 @@ param(
     [string]$Executable,
     [string]$PreviewDirectory,
     [switch]$LayoutAudit,
-    [switch]$IdleOnly
+    [switch]$IdleOnly,
+    [string]$UpdateExecutable
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Executable) { $Executable = Join-Path $projectRoot 'target\release\vectra-dev-mcp.exe' }
 if (-not $PreviewDirectory) { $PreviewDirectory = Join-Path $projectRoot 'target\mcp-previews' }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
+if (-not $UpdateExecutable) { $UpdateExecutable = $Executable }
+$UpdateExecutable = (Resolve-Path -LiteralPath $UpdateExecutable).Path
 $fixture = Join-Path $projectRoot ('target\mcp-smoke-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $fixture 'src') -Force | Out-Null
 New-Item -ItemType Directory -Path $PreviewDirectory -Force | Out-Null
@@ -23,6 +26,8 @@ $info.FileName = $Executable
 $info.Arguments = '--workspace "' + $fixture + '"'
 $info.WorkingDirectory = $env:TEMP
 $info.UseShellExecute = $false
+# As cópias e a poda de runtime dos dois clientes ficam na sessão descartável.
+$info.EnvironmentVariables['LOCALAPPDATA'] = Join-Path $fixture 'target\mcp-local'
 $info.CreateNoWindow = $true
 $info.RedirectStandardInput = $true
 $info.RedirectStandardOutput = $true
@@ -64,6 +69,7 @@ public static class VectraMcpWindowProbe {
 '@
 }
 $script:nextId = 0
+$script:catalogChanges = 0
 function Send-Rpc($message) {
     $process.StandardInput.WriteLine(($message | ConvertTo-Json -Depth 20 -Compress))
     $process.StandardInput.Flush()
@@ -79,6 +85,7 @@ function Invoke-Rpc([string]$method, $params, [int]$timeoutMs = 25000) {
         if ($remaining -le 0 -or -not $read.Wait($remaining)) { throw "Timeout no método $method." }
         if ($null -eq $read.Result) { throw "Servidor encerrou durante $method." }
         $reply = $read.Result | ConvertFrom-Json
+        if ($reply.method -eq 'notifications/tools/list_changed') { $script:catalogChanges++ }
     } while ($reply.method -and $null -eq $reply.id)
     if ($reply.id -ne $id -or $reply.error) { throw "Resposta JSON-RPC inválida para $method." }
     return $reply.result
@@ -125,6 +132,10 @@ try {
         $null = Invoke-Rpc 'ping' @{}
     }
     $idle = (Invoke-Tool 'vectra_dev_runtime' @{}).structuredContent
+    if ($idle.transport_pid -ne $process.Id -or -not $idle.supervisor_pid -or $idle.supervisor_pid -eq $process.Id -or $idle.supervisor_updates -ne 0) { throw 'Supervisor não está isolado do transporte.' }
+    Send-Rpc @{jsonrpc='2.0';id='vectra-internal-1';method='vectra/retire';params=@{}}
+    $privateProbe = $process.StandardOutput.ReadLineAsync()
+    if (-not $privateProbe.Wait(5000) -or ($privateProbe.Result | ConvertFrom-Json).error.code -ne -32601) { throw 'Cliente teve acesso ao protocolo privado.' }
     if ($idle.backend_pid) { throw 'Descoberta MCP abriu processo de interface.' }
     $null = Invoke-Tool 'vectra_dev_reload' @{}
     foreach ($bad in @(
@@ -235,20 +246,42 @@ try {
     $buildDir = Join-Path $fixture 'target/release'
     New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
     $candidate = Join-Path $buildDir 'vectra-dev-mcp.exe'
-    Copy-Item -LiteralPath $Executable -Destination $candidate
-    $append = [IO.File]::Open($candidate, [IO.FileMode]::Append)
-    try { $marker = $utf8.GetBytes('VectraSCG reload fixture'); $append.Write($marker, 0, $marker.Length) } finally { $append.Dispose() }
+    [IO.File]::WriteAllText($candidate, 'invalid build fixture', $utf8)
+    [IO.File]::SetLastWriteTimeUtc($candidate, [DateTime]::UtcNow.AddSeconds(1))
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        Start-Sleep -Milliseconds 250
+        $rejected = (Invoke-Tool 'vectra_dev_runtime' @{}).structuredContent
+        if ([DateTime]::UtcNow -gt $deadline) { throw 'Candidato inválido não foi sinalizado.' }
+    } until ($rejected.last_error)
+    if ($rejected.supervisor_pid -ne $runtime.supervisor_pid -or $rejected.update_available -or -not $rejected.backend_pid) { throw 'Candidato inválido desalojou o supervisor funcional.' }
+    $null = Invoke-Tool 'vectra_status' @{}
+    $afterReject = (Invoke-Tool 'vectra_dev_reload' @{}).structuredContent
+    if ($afterReject.supervisor_pid -ne $rejected.supervisor_pid -or
+        -not $afterReject.backend_pid -or $afterReject.backend_pid -eq $rejected.backend_pid -or
+        $afterReject.update_available -or $afterReject.last_error -ne $rejected.last_error) {
+        throw 'Recarga local perdeu o diagnóstico ou reativou o build rejeitado.'
+    }
+    $beforeSwap = $script:catalogChanges
+    Copy-Item -LiteralPath $UpdateExecutable -Destination $candidate
+    if ($UpdateExecutable -eq $Executable) {
+        $append = [IO.File]::Open($candidate, [IO.FileMode]::Append)
+        try { $marker = $utf8.GetBytes('VectraSCG reload fixture'); $append.Write($marker, 0, $marker.Length) } finally { $append.Dispose() }
+    }
     [IO.File]::SetLastWriteTimeUtc($candidate, [DateTime]::UtcNow.AddSeconds(1))
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     do {
         Start-Sleep -Milliseconds 250
         $updated = (Invoke-Tool 'vectra_dev_runtime' @{}).structuredContent
         if ([DateTime]::UtcNow -gt $deadline) { throw ('Atualização automática não ocorreu: '+($updated | ConvertTo-Json -Compress)) }
-    } while ($updated.reloads -lt 2)
-    if ($updated.supervisor_pid -ne $runtime.supervisor_pid -or [IO.Path]::GetFullPath($updated.loaded_build.Replace('\\?\','')) -ne [IO.Path]::GetFullPath($candidate)) { throw ('Atualização automática divergente: '+($updated | ConvertTo-Json -Compress)+' esperado '+$candidate+' PID '+$runtime.supervisor_pid) }
+    } while ($updated.supervisor_updates -lt 1)
+    if ($script:catalogChanges -le $beforeSwap) { throw 'Catálogo não sinalizou a troca.' }
+    if ($updated.reloads -lt 2 -or $updated.transport_pid -ne $process.Id -or $updated.last_error -or $updated.sha256 -ne (Get-FileHash -LiteralPath $candidate).Hash) { throw 'Build não assumiu o transporte original.' }
+    if ($updated.supervisor_pid -eq $runtime.supervisor_pid -or [IO.Path]::GetFullPath($updated.loaded_build.Replace('\\?\','')) -ne [IO.Path]::GetFullPath($candidate)) { throw ('Atualização automática divergente: '+($updated | ConvertTo-Json -Compress)+' esperado '+$candidate+' PID '+$runtime.supervisor_pid) }
     $events = Invoke-Tool 'vectra_dev_lifecycle' @{}
     $status = (Invoke-Tool 'vectra_status' @{}).structuredContent
     if ($status.mcp.client.name -ne 'vectra-smoke' -or $status.permissions.enabled) { throw 'Atualização não preservou o isolamento.' }
+    if ($status.mcp.supervisor_updates -ne $updated.supervisor_updates) { throw 'Indicador do painel não acompanhou a troca de supervisor.' }
     # Preview é explícito; fechamento deve continuar fechado mesmo com outro build.
     $null = Invoke-Tool 'vectra_dev_ui' @{page='mirror'}
     Start-Sleep -Milliseconds 200
@@ -264,7 +297,14 @@ try {
     $append = [IO.File]::Open($candidate, [IO.FileMode]::Append)
     try { $marker = $utf8.GetBytes(' closed fixture'); $append.Write($marker,0,$marker.Length) } finally { $append.Dispose() }
     [IO.File]::SetLastWriteTimeUtc($candidate,[DateTime]::UtcNow.AddSeconds(1))
-    Start-Sleep -Milliseconds 2200
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    do {
+        Start-Sleep -Milliseconds 250
+        $swapped = (Invoke-Tool 'vectra_dev_runtime' @{}).structuredContent
+        if ([DateTime]::UtcNow -gt $deadline) { throw 'Supervisor não se atualizou com o preview fechado.' }
+    } until ($swapped.supervisor_updates -gt $updated.supervisor_updates)
+    if ($swapped.transport_pid -ne $process.Id -or $swapped.supervisor_pid -eq $updated.supervisor_pid -or $swapped.backend_pid) { throw 'Troca ociosa perdeu transporte ou reabriu o worker.' }
+    Write-Host "Supervisor atualizado duas vezes no transporte $($process.Id). PIDs $($runtime.supervisor_pid), $($updated.supervisor_pid), $($swapped.supervisor_pid)."
     $null = Invoke-Rpc 'tools/list' @{}
     $null = Invoke-Tool 'vectra_dev_reload' @{}
     if ((Invoke-Tool 'vectra_dev_runtime' @{}).structuredContent.backend_pid) { throw 'Catálogo/build/recarga reabriu interface fechada.' }
@@ -292,6 +332,9 @@ try {
             @{name='mcp';args=@{page='mcp'}},
             @{name='connections';args=@{page='connections';viewport=@{width=1080;height=740}}},
             @{name='commands';args=@{page='commands'}},
+            @{name='gestures';args=@{page='gestures';viewport=@{width=1320;height=880}}},
+            @{name='gestures-small';args=@{page='gestures';viewport=@{width=1080;height=740}}},
+            @{name='commands-full';args=@{page='commands';viewport=@{width=1320;height=880}}},
             @{name='files';args=@{page='files'}},
             @{name='device';args=@{page='device'}},
             @{name='broken';args=@{page='broken'}},

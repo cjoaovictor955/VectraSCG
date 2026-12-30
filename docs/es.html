@@ -8,7 +8,7 @@
 <meta name="description" content="Duplica la pantalla por USB o Wi-Fi. Usa el ratón y el teclado o mantén una ventana de solo lectura junto a tu trabajo.">
 <title>VectraSCG — Tu Android. En tu PC.</title>
 <link rel="icon" href="mark.svg">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=0.16.0">
 <link rel="alternate" hreflang="en" href="index.html">
 <link rel="alternate" hreflang="pt-BR" href="pt.html">
 <link rel="alternate" hreflang="es" href="es.html">
@@ -23,26 +23,38 @@
 <section class="hero"><div class="wrap grid">
 <div><div class="tag">Security Control Gateway</div>
 <h1>Tu Android.<em>En tu PC.</em></h1><p class="intro">Duplica la pantalla por USB o Wi-Fi. Usa el ratón y el teclado o mantén una ventana de solo lectura junto a tu trabajo.</p>
-<div class="row actions"><a class="cta" href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.14.0/VectraSCG-0.14.0-windows-x64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Descargar para Windows</a>
+<div class="row actions"><a class="cta" href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.16.0/VectraSCG-0.16.0-windows-x64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Descargar para Windows</a>
 <a href="#verify">Verificar archivo ↓</a></div>
-<p class="small">v0.14.0 · Windows x64 · ZIP portátil · App en portugués de Brasil</p></div>
+<p class="small">v0.16.0 · Windows x64 · ZIP portátil · App en portugués de Brasil</p></div>
 <img class="art" src="device.svg" alt="">
 </div></section>
+<section class="wrap preview highlights">
+<div>
+<div class="tag">Novedades de la 0.16.0</div>
+<h2>Revisa el gesto antes de enviarlo.</h2>
+<p>Elige un toque, una pulsación larga o un deslizamiento. Ajusta la posición en píxeles y comprueba el destino junto al vídeo. El gesto se queda en el PC hasta que pulses <strong>Enviar gesto</strong>.</p>
+<p class="small">Usa <strong>Toque direto (SDK)</strong> con autorización de Android. La cuadrícula funciona en modo de demostración hasta que las dimensiones de pantalla y vídeo sean compatibles.</p>
+<a href="https://github.com/cjoaovictor955/VectraSCG/releases/tag/v0.16.0">Ver las notas de la versión ↗</a>
+</div>
+<a href="gestures.png"><img src="gestures.png" alt="Cuadrícula de gestos de precisión en modo de demostración" width="1320" height="880" loading="lazy"></a>
+</section>
 <section id="setup" class="guide"><div class="wrap">
 <h2>Tu primera conexión</h2>
 <ol class="steps"><li><span class="num">01</span><h3>Verifica y extrae</h3><p>Compara el SHA-256 según las instrucciones de abajo y extrae el ZIP completo en una carpeta nueva. Abre VectraSCG.exe sin permisos de administrador.</p></li>
 <li><span class="num">02</span><h3>Conecta el teléfono</h3><p>Activa la depuración USB, usa un cable de datos y autoriza el PC en Android. Para la depuración inalámbrica, vincula el equipo desde Conexões en una red privada.</p></li>
 <li><span class="num">03</span><h3>Elige los permisos</h3><p>Selecciona el dispositivo y pulsa Autorizar e conectar. Para ver sin controlar, elige Somente visualizar. Ctrl + Alt + F8 libera el ratón.</p></li></ol>
-<details id="verify" open><summary>¿Cómo verifico la descarga?</summary><p>Ejecuta el comando de abajo en PowerShell desde la carpeta de descargas. Compara el resultado con el archivo de verificación. Si no coincide, detente. La aplicación no tiene firma digital. Mantén activas las protecciones de Windows. <a href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.14.0/VectraSCG-0.14.0-windows-x64.zip.sha256">SHA-256 ↗</a></p>
-<code>Get-FileHash -Algorithm SHA256 .\VectraSCG-0.14.0-windows-x64.zip</code></details>
+<details id="verify" open><summary>¿Cómo verifico la descarga?</summary><p>Ejecuta el comando de abajo en PowerShell desde la carpeta de descargas. Compara el resultado con el archivo de verificación. Si no coincide, detente. La aplicación no tiene firma digital. Mantén activas las protecciones de Windows. <a href="https://github.com/cjoaovictor955/VectraSCG/releases/download/v0.16.0/VectraSCG-0.16.0-windows-x64.zip.sha256">SHA-256 ↗</a></p>
+<code>Get-FileHash -Algorithm SHA256 .\VectraSCG-0.16.0-windows-x64.zip</code>
+<p class="small">SHA-256 esperado</p>
+<code>0651C25B93A7A85A26ED5BAC9C7D9EDA40CDC203AFB1C9DE8AF2ED784254BA51</code></details>
 <details><summary>¿Cómo uso un teléfono de pocos recursos con la pantalla apagada?</summary><p>En <strong>Configuração</strong>, elige <strong>Poupar bateria · só no PC</strong> para usar 480 px, 15 FPS y 1 Mb/s sin audio. En una sesión de control, la aplicación solicita a Android que apague la pantalla física. Con el vídeo enfocado, Alt izquierdo + O la apaga y Alt izquierdo + Mayús + O la enciende. Android aún puede activar o bloquear el teléfono. Para leer texto, prueba <strong>Leitura</strong> con 720 px y 5 FPS.</p>
-<a href="settings.png"><img class="settings-shot" src="settings.png" alt="Perfiles de vídeo y estimación de tráfico en la interfaz en portugués de Brasil" width="1320" height="880" loading="lazy"></a></details>
+<a href="settings.png"><img class="settings-shot" src="settings.png?v=0.16.0" alt="Perfiles de vídeo y estimación de tráfico en la interfaz en portugués de Brasil" width="1320" height="880" loading="lazy"></a></details>
 <details><summary>¿Funciona con la pantalla rota?</summary><p>Android debe arrancar y permitir la autorización ADB o confiar ya en el PC. VectraSCG no evita el bloqueo de pantalla, el cifrado ni nuevas solicitudes de autorización.</p></details>
 <details><summary>¿Qué datos salen del PC?</summary><p>La conexión es local. El audio y la sincronización automática del portapapeles empiezan desactivados. Los proveedores de IA opcionales reciben los mensajes y resultados que autorices. Nunca expongas ADB a internet.</p></details>
 </div></section>
 <section class="wrap preview">
-<img src="workspace.png" loading="lazy" alt="Vista previa de la edición de desarrollo en portugués a la espera de un Android autorizado">
-<div><h2>Una ventana a tu medida.</h2><p>Usa Só tela para mantener una vista compacta. Organiza archivos, pausa transferencias y consulta la frecuencia de fotogramas. No necesitas una cuenta.</p><a href="https://github.com/cjoaovictor955/VectraSCG#readme">Ver el proyecto ↗</a></div>
+<img src="workspace.png?v=0.16.0" width="1320" height="880" loading="lazy" alt="Vista previa de la edición de desarrollo en portugués a la espera de un Android autorizado">
+<div><h2>Una ventana a tu medida.</h2><p>Usa Só tela para mantener una vista compacta. Organiza archivos, pausa transferencias y consulta la frecuencia de fotogramas. No necesitas una cuenta.</p><a href="https://github.com/cjoaovictor955/VectraSCG#readme">Ver el proyecto ↗</a><p class="small">Las imágenes muestran la edición de desarrollo. El ZIP público incluye la aplicación estándar sin el servidor MCP.</p></div>
 </section></main>
 <footer><div class="wrap"><span>VectraSCG · Security Control Gateway</span><div class="row"><a href="https://github.com/cjoaovictor955/VectraSCG/blob/main/SECURITY.md">Seguridad</a><a href="https://github.com/cjoaovictor955/VectraSCG/blob/main/LICENSE">Licencia MIT</a><a href="https://github.com/cjoaovictor955/VectraSCG">GitHub ↗</a></div></div></footer>
 </body></html>

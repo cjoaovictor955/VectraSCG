@@ -29,6 +29,16 @@ impl Endpoint {
         Ok(Self(socket))
     }
 
+    pub(crate) fn same_host(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (SocketAddr::V4(a), SocketAddr::V4(b)) => a.ip() == b.ip(),
+            (SocketAddr::V6(a), SocketAddr::V6(b)) => {
+                a.ip() == b.ip() && a.scope_id() == b.scope_id()
+            }
+            _ => false,
+        }
+    }
+
     pub fn connection_prefix(&self) -> String {
         let mut address = self.to_string();
         if let Some(separator) = address.rfind(':') {
@@ -47,9 +57,13 @@ impl fmt::Display for Endpoint {
 pub struct PairingCode(String);
 
 impl PairingCode {
+    pub(crate) fn is_valid(input: &str) -> bool {
+        input.len() == 6 && input.bytes().all(|b| b.is_ascii_digit())
+    }
+
     pub fn parse(input: String) -> Result<Self, String> {
         let code = Self(input);
-        if code.0.len() != 6 || !code.0.bytes().all(|b| b.is_ascii_digit()) {
+        if !Self::is_valid(&code.0) {
             return Err("O código de pareamento deve ter exatamente 6 dígitos.".into());
         }
         Ok(code)
@@ -94,13 +108,17 @@ impl RecentNetworks {
         let Ok(endpoint) = Endpoint::parse(serial) else {
             return;
         };
-        self.entries.retain(|(saved, _)| saved != &endpoint);
+        self.remove(&endpoint);
         self.entries.insert(0, (endpoint, kind));
         self.entries.truncate(Self::LIMIT);
     }
 
     pub fn entries(&self) -> &[(Endpoint, NetworkKind)] {
         &self.entries
+    }
+
+    pub(crate) fn remove(&mut self, endpoint: &Endpoint) {
+        self.entries.retain(|(saved, _)| saved != endpoint);
     }
 
     pub fn clear(&mut self) {
@@ -341,6 +359,43 @@ mod tests {
 
         recent.clear();
         assert!(recent.entries().is_empty());
+    }
+
+    #[test]
+    fn removing_a_recent_address_preserves_other_ports_and_interfaces() {
+        let mut recent = RecentNetworks::default();
+        recent.record("[fe80::1%3]:5555", NetworkKind::Wifi);
+        recent.record("[fe80::1%3]:5556", NetworkKind::Wifi);
+        recent.record("[fe80::1%4]:5556", NetworkKind::BluetoothPan);
+        let remove = Endpoint::parse("[FE80:0:0:0:0:0:0:1%3]:5556").unwrap();
+        recent.remove(&remove);
+        recent.remove(&remove);
+        assert_eq!(
+            recent.entries(),
+            &[
+                (
+                    Endpoint::parse("[fe80::1%4]:5556").unwrap(),
+                    NetworkKind::BluetoothPan
+                ),
+                (
+                    Endpoint::parse("[fe80::1%3]:5555").unwrap(),
+                    NetworkKind::Wifi
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn host_comparison_ignores_only_the_port() {
+        let pair = Endpoint::parse("[fe80::1%3]:37123").unwrap();
+        assert!(pair.same_host(&Endpoint::parse("[FE80::1%3]:37555").unwrap()));
+        assert!(!pair.same_host(&Endpoint::parse("[fe80::1%4]:37555").unwrap()));
+        assert!(!pair.same_host(&Endpoint::parse("[fe80::2%3]:37555").unwrap()));
+        assert!(
+            Endpoint::parse("[::ffff:192.168.1.20]:5555")
+                .unwrap()
+                .same_host(&Endpoint::parse("192.168.1.20:38457").unwrap())
+        );
     }
 
     #[test]

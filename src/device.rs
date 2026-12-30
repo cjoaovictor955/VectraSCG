@@ -18,6 +18,7 @@ pub struct Overview {
     pub model: String,
     pub android: String,
     pub api: String,
+    pub display_size: Option<[u16; 2]>,
     pub battery: Option<f32>,
     pub temperature: Option<f32>,
     pub charging: Option<bool>,
@@ -93,10 +94,11 @@ pub fn query(
             // Script constante, sem qualquer interpolação de dados do usuário.
             let properties = run(&[
                 "shell",
-                "printf 'manufacturer='; getprop ro.product.manufacturer; printf '\\nmodel='; getprop ro.product.model; printf '\\nandroid='; getprop ro.build.version.release; printf '\\napi='; getprop ro.build.version.sdk; printf '\\n'",
+                "printf 'manufacturer='; getprop ro.product.manufacturer; printf '\\nmodel='; getprop ro.product.model; printf '\\nandroid='; getprop ro.build.version.release; printf '\\napi='; getprop ro.build.version.sdk; printf '\\n'; wm size 2>/dev/null || :",
             ]);
             match properties {
                 Ok(text) => {
+                    info.display_size = display_size(&text);
                     for line in text.lines() {
                         if let Some((key, value)) = line.trim().split_once('=') {
                             let value: String = value
@@ -138,6 +140,7 @@ pub fn query(
             }
             if info.manufacturer.is_empty()
                 && info.model.is_empty()
+                && info.display_size.is_none()
                 && info.battery.is_none()
                 && info.ram.is_none()
                 && info.storage.is_none()
@@ -147,6 +150,19 @@ pub fn query(
             Ok(Data::Overview(Box::new(info)))
         }
     }
+}
+
+// O Android pode informar uma resolução lógica diferente da física. Um
+// override ilegível torna a escala incerta e deve bloquear os gestos.
+fn display_size(text: &str) -> Option<[u16; 2]> {
+    let field = |prefix| {
+        text.lines()
+            .find_map(|line| line.trim().strip_prefix(prefix))
+    };
+    let size = field("Override size:").or_else(|| field("Physical size:"))?;
+    let (x, y) = size.trim().split_once('x')?;
+    let sides = [x.parse::<u16>().ok()?, y.parse::<u16>().ok()?];
+    sides.iter().all(|n| *n > 1).then_some(sides)
 }
 
 fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -334,6 +350,32 @@ pub fn check_activity_result(output: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn display_size_prefers_override_and_rejects_malformed_dimensions() {
+        assert_eq!(
+            display_size("Physical size: 1080x2340\r\n"),
+            Some([1080, 2340])
+        );
+        assert_eq!(
+            display_size("Physical size: 1440x3200\nOverride size: 720x1600"),
+            Some([720, 1600])
+        );
+        for invalid in [
+            "",
+            "0x400",
+            "65536x800",
+            "400x600x800",
+            "1080x1",
+            "1080x2400 garbage",
+        ] {
+            assert_eq!(
+                display_size(&format!(
+                    "Physical size: 720x1600\nOverride size: {invalid}"
+                )),
+                None
+            );
+        }
+    }
     #[test]
     fn absent_battery_does_not_report_empty_charge_or_zero_temperature() {
         let mut info = Overview::default();

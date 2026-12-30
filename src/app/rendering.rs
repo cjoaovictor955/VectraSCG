@@ -884,24 +884,36 @@ pub(super) fn nav_item(
 ) -> egui::Response {
     let desired = Vec2::new(ui.available_width(), 33.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            label,
+        )
+    });
     if ui.is_rect_visible(rect) {
-        let fill = if selected {
-            MINT.gamma_multiply(0.14)
-        } else if response.hovered() {
-            ELEVATED
-        } else {
-            Color32::TRANSPARENT
-        };
-        ui.painter().rect_filled(rect, 9, fill);
+        let focused = response.has_focus();
+        let highlighted = response.hovered() || focused;
+        if selected || highlighted {
+            let fill = if selected {
+                MINT.gamma_multiply(if highlighted { 0.20 } else { 0.14 })
+            } else {
+                ELEVATED
+            };
+            let stroke = if focused {
+                Stroke::new(2.0_f32, CYAN)
+            } else if selected {
+                Stroke::new(1.0_f32, MINT.gamma_multiply(0.42))
+            } else {
+                Stroke::NONE
+            };
+            ui.painter()
+                .rect(rect, 9, fill, stroke, egui::StrokeKind::Inside);
+        }
         if selected {
-            ui.painter().rect_stroke(
-                rect,
-                9,
-                Stroke::new(1.0_f32, MINT.gamma_multiply(0.32)),
-                egui::StrokeKind::Inside,
-            );
             let indicator = Rect::from_min_size(
-                Pos2::new(rect.min.x + 3.0, rect.min.y + 8.0),
+                Pos2::new(rect.min.x + 5.0, rect.min.y + 8.0),
                 Vec2::new(3.0, rect.height() - 16.0),
             );
             ui.painter().rect_filled(indicator, 2, MINT);
@@ -918,7 +930,7 @@ pub(super) fn nav_item(
         }
         let icon_color = if selected {
             MINT
-        } else if response.hovered() {
+        } else if highlighted {
             TEXT
         } else {
             MUTED
@@ -928,11 +940,7 @@ pub(super) fn nav_item(
             Vec2::splat(16.0),
         );
         paint_nav_icon(ui.painter(), icon_rect, icon, icon_color);
-        let text_color = if selected || response.hovered() {
-            TEXT
-        } else {
-            MUTED
-        };
+        let text_color = if selected || highlighted { TEXT } else { MUTED };
         ui.painter().text(
             Pos2::new(rect.min.x + 38.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
@@ -1233,6 +1241,48 @@ pub(super) fn paint_vec_icon(painter: &egui::Painter, rect: Rect, icon: VecIcon,
     }
 }
 
+fn button_surface(
+    ui: &egui::Ui,
+    rect: Rect,
+    response: &egui::Response,
+    radius: u8,
+    accent: Color32,
+    emphasized: bool,
+) -> Color32 {
+    let enabled = ui.is_enabled();
+    let focused = enabled && response.has_focus();
+    let highlighted = focused || (enabled && response.hovered());
+    let fill = if !enabled {
+        PANEL
+    } else if response.is_pointer_button_down_on() {
+        accent.gamma_multiply(0.24)
+    } else if emphasized {
+        accent.gamma_multiply(if highlighted { 0.19 } else { 0.14 })
+    } else if highlighted {
+        SURFACE
+    } else {
+        ELEVATED
+    };
+    let border = if focused {
+        Stroke::new(2.0_f32, CYAN)
+    } else if enabled && (emphasized || highlighted) {
+        Stroke::new(
+            1.0_f32,
+            accent.gamma_multiply(if emphasized { 0.60 } else { 0.48 }),
+        )
+    } else {
+        Stroke::new(1.0_f32, LINE)
+    };
+    ui.painter()
+        .rect(rect, radius, fill, border, egui::StrokeKind::Inside);
+    // A Ui já reduz a opacidade de todos os elementos desabilitados.
+    if enabled && (emphasized || highlighted) {
+        accent
+    } else {
+        MUTED
+    }
+}
+
 pub(super) fn vec_pill_button(
     ui: &mut egui::Ui,
     icon: VecIcon,
@@ -1244,60 +1294,23 @@ pub(super) fn vec_pill_button(
     let font = FontId::proportional(11.5);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let desired = Vec2::new((galley.size().x + 32.0).max(58.0), 25.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label)
+    });
     if ui.is_rect_visible(rect) {
-        let hovered = enabled && response.hovered();
-        let fill = if !enabled {
-            PANEL
-        } else if active {
-            accent.gamma_multiply(0.18)
-        } else if hovered {
-            SURFACE
-        } else {
-            ELEVATED
-        };
-        let border = if !enabled {
-            LINE_SOFT
-        } else if active {
-            accent.gamma_multiply(0.68)
-        } else if hovered {
-            accent.gamma_multiply(0.42)
-        } else {
-            LINE
-        };
-        let fg = if !enabled {
-            MUTED.gamma_multiply(0.55)
-        } else if active {
-            accent
-        } else {
-            TEXT
-        };
-        let icon_fg = if !enabled {
-            MUTED.gamma_multiply(0.45)
-        } else if active || hovered {
-            accent
-        } else {
-            MUTED
-        };
-        ui.painter().rect_filled(rect, 7, fill);
-        ui.painter().rect_stroke(
-            rect,
-            7,
-            Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Inside,
-        );
+        let icon_fg = button_surface(ui, rect, &response, 7, accent, active);
+        let fg = if enabled && active { accent } else { TEXT };
+        let start_x = rect.center().x - (galley.size().x + 16.0) * 0.5;
         paint_vec_icon(
             ui.painter(),
-            Rect::from_center_size(
-                Pos2::new(rect.min.x + 14.0, rect.center().y),
-                Vec2::splat(12.0),
-            ),
+            Rect::from_center_size(Pos2::new(start_x + 6.0, rect.center().y), Vec2::splat(12.0)),
             icon,
             icon_fg,
         );
-        let text_pos = Pos2::new(rect.min.x + 23.0, rect.center().y - galley.size().y * 0.5);
+        let text_pos = Pos2::new(start_x + 16.0, rect.center().y - galley.size().y * 0.5);
         ui.painter().galley(text_pos, galley, fg);
     }
     if enabled {
@@ -1319,60 +1332,23 @@ pub(super) fn vec_button(
     let font = FontId::proportional(12.5);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let width = size.x.max(galley.size().x + 38.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, size.y), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     if ui.is_rect_visible(rect) {
-        let hovered = enabled && response.hovered();
-        let fill = if !enabled {
-            PANEL
-        } else if emphasized {
-            accent.gamma_multiply(if hovered { 0.20 } else { 0.13 })
-        } else if hovered {
-            SURFACE
-        } else {
-            ELEVATED
-        };
-        let border = if !enabled {
-            LINE_SOFT
-        } else if emphasized {
-            accent.gamma_multiply(if hovered { 0.65 } else { 0.38 })
-        } else if hovered {
-            accent.gamma_multiply(0.45)
-        } else {
-            LINE
-        };
-        let fg = if !enabled {
-            MUTED.gamma_multiply(0.55)
-        } else if emphasized {
-            accent
-        } else {
-            TEXT
-        };
-        let icon_fg = if !enabled {
-            MUTED.gamma_multiply(0.45)
-        } else if emphasized || hovered {
-            accent
-        } else {
-            MUTED
-        };
-        ui.painter().rect_filled(rect, 9, fill);
-        ui.painter().rect_stroke(
-            rect,
-            9,
-            Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Inside,
-        );
-        let total_w = 16.0 + galley.size().x;
+        let icon_fg = button_surface(ui, rect, &response, 9, accent, emphasized);
+        let fg = if enabled && emphasized { accent } else { TEXT };
+        let total_w = 18.0 + galley.size().x;
         let start_x = rect.center().x - total_w * 0.5;
         paint_vec_icon(
             ui.painter(),
-            Rect::from_center_size(Pos2::new(start_x + 6.0, rect.center().y), Vec2::splat(13.0)),
+            Rect::from_center_size(Pos2::new(start_x + 6.5, rect.center().y), Vec2::splat(13.0)),
             icon,
             icon_fg,
         );
         ui.painter().galley(
-            Pos2::new(start_x + 17.0, rect.center().y - galley.size().y * 0.5),
+            Pos2::new(start_x + 18.0, rect.center().y - galley.size().y * 0.5),
             galley,
             fg,
         );
@@ -1388,7 +1364,7 @@ pub(super) fn section_heading(ui: &mut egui::Ui, icon: VecIcon, title: &str, acc
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         paint_vec_icon(ui.painter(), r, icon, accent);
-        ui.label(RichText::new(title).color(MUTED).size(11.0).strong());
+        ui.label(RichText::new(title).color(MUTED).size(11.5).strong());
     });
 }
 
@@ -1739,6 +1715,13 @@ pub(super) fn paint_nav_icon(painter: &egui::Painter, rect: Rect, icon: NavIcon,
 pub(super) fn paint_key_glyph(painter: &egui::Painter, rect: Rect, key: Key, color: Color32) {
     let c = rect.center();
     let stroke = Stroke::new(1.5_f32, color);
+    let arrow = |tail: Pos2, tip: Pos2, direction: Vec2| {
+        let base = tip - direction * 3.5;
+        let side = Vec2::new(-direction.y, direction.x) * 3.5;
+        painter.line_segment([tail, tip], stroke);
+        painter.line_segment([base + side, tip], stroke);
+        painter.line_segment([base - side, tip], stroke);
+    };
     match key {
         Key::Back => {
             painter.line_segment([c + Vec2::new(2.0, -4.0), c + Vec2::new(-2.5, 0.0)], stroke);
@@ -1808,8 +1791,41 @@ pub(super) fn paint_key_glyph(painter: &egui::Painter, rect: Rect, key: Key, col
         Key::StopMedia => {
             painter.rect_filled(Rect::from_center_size(c, Vec2::splat(7.0)), 1.5, color);
         }
-        Key::Enter | Key::Delete => {
-            painter.circle_filled(c, 2.5, color);
+        Key::Up => arrow(c + Vec2::Y * 5.0, c - Vec2::Y * 5.0, -Vec2::Y),
+        Key::Down => arrow(c - Vec2::Y * 5.0, c + Vec2::Y * 5.0, Vec2::Y),
+        Key::Left => arrow(c + Vec2::X * 5.0, c - Vec2::X * 5.0, -Vec2::X),
+        Key::Right => arrow(c - Vec2::X * 5.0, c + Vec2::X * 5.0, Vec2::X),
+        Key::Tab => {
+            arrow(c - Vec2::X * 5.0, c + Vec2::X * 2.0, Vec2::X);
+            painter.line_segment([c + Vec2::new(5.0, -4.5), c + Vec2::new(5.0, 4.5)], stroke);
+        }
+        Key::Enter => {
+            let bend = c + Vec2::new(4.5, 1.0);
+            painter.line_segment([c + Vec2::new(4.5, -4.0), bend], stroke);
+            arrow(bend, c + Vec2::new(-4.5, 1.0), -Vec2::X);
+        }
+        Key::Escape => {
+            let tip = c + Vec2::new(-4.0, -4.0);
+            painter.line_segment([tip, c + Vec2::new(4.0, 4.0)], stroke);
+            painter.line_segment([tip, tip + Vec2::X * 6.0], stroke);
+            painter.line_segment([tip, tip + Vec2::Y * 6.0], stroke);
+        }
+        Key::Delete | Key::ForwardDelete => {
+            let sign = if key == Key::Delete { 1.0 } else { -1.0 };
+            let point = |x: f32, y: f32| c + Vec2::new(x * sign, y);
+            let outline = [
+                point(-5.5, 0.0),
+                point(-2.0, -4.0),
+                point(5.0, -4.0),
+                point(5.0, 4.0),
+                point(-2.0, 4.0),
+                point(-5.5, 0.0),
+            ];
+            for segment in outline.windows(2) {
+                painter.line_segment([segment[0], segment[1]], stroke);
+            }
+            painter.line_segment([point(-0.5, -1.5), point(2.5, 1.5)], stroke);
+            painter.line_segment([point(-0.5, 1.5), point(2.5, -1.5)], stroke);
         }
     }
 }
@@ -1822,60 +1838,27 @@ pub(super) fn key_tile_button(
     accent: Color32,
 ) -> egui::Response {
     let enabled = ui.is_enabled();
-    let text_color = if !enabled {
-        MUTED.gamma_multiply(0.80)
-    } else {
-        TEXT
-    };
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), text_color);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), TEXT);
     let actual_w = size
         .x
         .max(galley.size().x + 42.0)
         .min(ui.available_width().max(size.x));
     let (rect, response) = ui.allocate_exact_size(Vec2::new(actual_w, size.y), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     if ui.is_rect_visible(rect) {
-        let fill = if !enabled {
-            Color32::from_rgb(24, 29, 38)
-        } else if response.is_pointer_button_down_on() {
-            accent.gamma_multiply(0.18)
-        } else if response.hovered() {
-            SURFACE
-        } else {
-            ELEVATED
-        };
-        let border = if !enabled {
-            LINE
-        } else if response.hovered() {
-            accent.gamma_multiply(0.45)
-        } else {
-            LINE
-        };
-        ui.painter().rect_filled(rect, 9, fill);
-        ui.painter().rect_stroke(
-            rect,
-            9,
-            Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Inside,
-        );
+        let glyph_color = button_surface(ui, rect, &response, 9, accent, false);
         let glyph_rect = Rect::from_center_size(
             Pos2::new(rect.min.x + 17.0, rect.center().y),
             Vec2::splat(12.0),
         );
-        let glyph_color = if !enabled {
-            MUTED.gamma_multiply(0.62)
-        } else if response.hovered() {
-            accent
-        } else {
-            MUTED
-        };
         paint_key_glyph(ui.painter(), glyph_rect, key, glyph_color);
         let p = ui.painter_at(rect.shrink2(Vec2::new(6.0, 2.0)));
         p.galley(
             Pos2::new(rect.min.x + 30.0, rect.center().y - galley.size().y * 0.5),
             galley,
-            text_color,
+            TEXT,
         );
     }
     if enabled {
@@ -2139,4 +2122,49 @@ pub(super) fn page_intro(ui: &mut egui::Ui, title: &str, description: &str) {
     ui.label(RichText::new(title).size(22.0).strong());
     ui.label(RichText::new(description).color(MUTED));
     ui.add_space(16.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_tile_focus_follows_the_selected_control_without_moving_it() {
+        let ctx = egui::Context::default();
+        let mut bounds = [Rect::NOTHING; 2];
+        for frame in 0..3 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for (i, (label, key)) in [("Cima", Key::Up), ("Baixo", Key::Down)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let response =
+                            key_tile_button(ui, Vec2::new(112.0, 34.0), label, key, MINT);
+                        if frame == 0 {
+                            bounds[i] = response.rect;
+                        } else {
+                            assert_eq!(response.rect, bounds[i]);
+                        }
+                        if i == frame {
+                            response.request_focus();
+                        }
+                    }
+                });
+            });
+            if frame > 0 {
+                let rings: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(r) if r.stroke.color == CYAN && r.stroke.width >= 1.5 => {
+                            Some(r.rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(rings, [bounds[frame - 1]]);
+            }
+        }
+    }
 }

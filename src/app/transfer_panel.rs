@@ -132,42 +132,39 @@ impl VectraApp {
             .as_ref()
             .map(|store| store.snapshot())
             .unwrap_or_default();
-        let active_count = rows.iter().filter(|row| row.status.active()).count();
-        let can_control = rows
-            .iter()
-            .any(|row| row.status.active() && !row.cancellation_requested());
+        let summary = files::TransferSummary::from_rows(&rows);
         let paused = self
             .transfer_store
             .as_ref()
             .is_some_and(|store| store.is_paused());
-        let done_count = rows.iter().filter(|row| row.status == Status::Done).count();
-        let completed_files = rows
-            .iter()
-            .fold(0usize, |sum, row| sum.saturating_add(row.done));
-        let copied_bytes = rows
-            .iter()
-            .fold(0u64, |sum, row| sum.saturating_add(row.copied));
         ui.label(format!(
-            "{} registros · {} ativos · {} concluídos · {} arquivos confirmados · {}",
-            rows.len(),
-            active_count,
-            done_count,
-            completed_files,
-            files::size_label(copied_bytes)
+            "Histórico atual · Arquivos confirmados ({}) · {} · Falhas ({}) · Cancelamentos ({})",
+            summary.files,
+            files::size_label(summary.copied),
+            summary.failed,
+            summary.cancelled,
         ));
         ui.horizontal_wrapped(|ui| {
-            for (filter, label) in [
-                (TransferFilter::All, "Todos"),
-                (TransferFilter::Active, "Em andamento"),
-                (TransferFilter::Done, "Concluídos"),
-                (TransferFilter::Problems, "Falhas / cancelados"),
+            for (filter, label, count) in [
+                (TransferFilter::All, "Todos", rows.len()),
+                (TransferFilter::Active, "Em andamento", summary.active),
+                (TransferFilter::Done, "Concluídos", summary.done),
+                (
+                    TransferFilter::Problems,
+                    "Falhas / cancelados",
+                    summary.failed + summary.cancelled,
+                ),
             ] {
-                ui.selectable_value(&mut self.transfer_filter, filter, label);
+                ui.selectable_value(
+                    &mut self.transfer_filter,
+                    filter,
+                    format!("{label} ({count})"),
+                );
             }
         });
         ui.horizontal_wrapped(|ui| {
             small(ui, "FILA E HISTÓRICO DA SESSÃO");
-            if can_control && let Some(store) = &self.transfer_store {
+            if summary.can_control && let Some(store) = &self.transfer_store {
                 let label = if paused { "Retomar fila" } else { "Pausar fila" };
                 if compact_pill_button(ui, label, paused, MINT)
                     .on_hover_text("A pausa vale para todos os lotes desta fila e começa depois da operação atual. O temporizador da sessão continua.")
@@ -177,7 +174,7 @@ impl VectraApp {
                     ui.ctx().request_repaint();
                 }
             }
-            if can_control
+            if summary.can_control
                 && ui
                     .add(
                         egui::Button::new(RichText::new("Cancelar envios deste painel").color(RED))
@@ -190,9 +187,9 @@ impl VectraApp {
                 store.cancel_all();
                 ui.ctx().request_repaint();
             }
-            if rows.iter().any(|row| !row.status.active())
-                && compact_pill_button(ui, "Limpar histórico concluído", false, MUTED)
-                    .on_hover_text("Remove apenas registros desta lista; nenhum arquivo é apagado do PC ou do Android.")
+            if rows.len() > summary.active
+                && compact_pill_button(ui, "Limpar registros encerrados", false, MUTED)
+                    .on_hover_text("Remove todos os registros de conclusão, falha e cancelamento, inclusive os ocultos pelo filtro. Os arquivos permanecem no PC e no Android.")
                     .clicked()
                 && let Some(store) = &self.transfer_store
             {
@@ -217,19 +214,16 @@ impl VectraApp {
                 paint_vector_drop_zone(ui, enabled);
             });
         }
-        if !rows.is_empty()
-            && !rows
-                .iter()
-                .any(|row| self.transfer_filter.matches(row.status))
-        {
-            ui.label("Nenhum envio corresponde ao filtro.");
-        }
-        for row in rows
+        let mut visible = rows
             .iter()
             .rev()
             .filter(|row| self.transfer_filter.matches(row.status))
-        {
-            ui.push_id(row.id, |ui| {
+            .peekable();
+        if !rows.is_empty() && visible.peek().is_none() {
+            ui.label("Nenhum envio corresponde ao filtro.");
+        }
+        for row in visible {
+            ui.push_id((self.bridge.generation(), row.id), |ui| {
                 let status_color = match row.status {
                     Status::Done => MINT,
                     Status::Failed | Status::Cancelled => RED,
@@ -323,6 +317,29 @@ impl VectraApp {
                                 "Lote de arquivos vazios. A barra considera os arquivos confirmados.",
                             );
                         }
+                        ui.horizontal_wrapped(|ui| {
+                            if row.done < row.files {
+                                let remaining = row.files - row.done;
+                                let unit = if remaining == 1 { "arquivo" } else { "arquivos" };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Sem confirmação · {remaining} {unit} · {}",
+                                        files::size_label(row.bytes.saturating_sub(row.copied))
+                                    ))
+                                    .size(12.0)
+                                    .color(status_color),
+                                );
+                            }
+                            if let Some(rate) = row.confirmed_rate() {
+                                let speed = if rate == 0 { "< 1 B".to_owned() } else { files::size_label(rate) };
+                                ui.label(
+                                    RichText::new(format!("Média do lote · {speed}/s"))
+                                        .size(12.0)
+                                        .color(MUTED),
+                                )
+                                .on_hover_text("Bytes confirmados divididos pelo tempo de envio desses arquivos via ADB. Exclui espera na fila, pausas e arquivos em trânsito.");
+                            }
+                        });
                     }
                     ui.add_space(4.0);
                     ui.label(RichText::new(&row.detail).size(12.0).color(MUTED));

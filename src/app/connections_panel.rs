@@ -2,6 +2,46 @@
 use super::*;
 
 const PAIR_CODE_ID: &str = "connections_pair_code_input";
+const ADDRESS_LIMIT: usize = 100;
+
+fn address_input<'a>(field: &'a mut String, hint: &'a str, width: f32) -> egui::TextEdit<'a> {
+    singleline_input(field, hint, width).char_limit(ADDRESS_LIMIT + 1)
+}
+
+fn parse_address(input: &str) -> Result<Endpoint, String> {
+    // O campo retém um caractere extra para detectar colagens truncadas antes de trim().
+    if input.chars().count() > ADDRESS_LIMIT {
+        return Err("Endereço longo demais. Cole somente o IP e a porta do Android.".into());
+    }
+    Endpoint::parse(input)
+}
+
+fn address_feedback(ui: &mut egui::Ui, input: &str, parsed: &Result<Endpoint, String>) {
+    if let Err(error) = parsed
+        && !input.trim().is_empty()
+    {
+        let (message, color) =
+            if input.trim_end().ends_with(':') && input.chars().count() <= ADDRESS_LIMIT {
+                ("Digite a porta exibida no Android (1 a 65535).", MUTED)
+            } else {
+                (error.as_str(), AMBER)
+            };
+        ui.label(RichText::new(message).size(12.0).color(color));
+    }
+}
+
+fn edit_port(field: &mut String, mut address: egui::text_edit::TextEditOutput, source: &Endpoint) {
+    *field = source.connection_prefix();
+    let cursor = egui::text::CCursor::new(field.len());
+    address
+        .state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+    address
+        .state
+        .store(&address.response.ctx, address.response.id);
+    address.response.request_focus();
+}
 
 fn clear_pair_code_state(ctx: &egui::Context) {
     ctx.data_mut(|data| {
@@ -37,6 +77,7 @@ impl VectraApp {
             return;
         }
         let mut prefill = None;
+        let mut remove = None;
         let mut clear = false;
         ui.add_space(12.0);
         card(ui, |ui| {
@@ -47,21 +88,28 @@ impl VectraApp {
                     .size(12.0)
                     .color(MUTED),
             );
-            ui.add_enabled_ui(enabled, |ui| {
-                for (endpoint, kind) in self.recent_networks.entries() {
+            for (endpoint, kind) in self.recent_networks.entries() {
+                ui.push_id(endpoint, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let address = endpoint.to_string();
                         if ui
-                            .button(&address)
+                            .add_enabled(enabled, egui::Button::new(address.as_str()))
                             .on_hover_text("Preencher endereço de conexão")
                             .clicked()
                         {
                             prefill = Some((address, *kind));
                         }
                         badge(ui, kind.label(), MUTED);
+                        if ui
+                            .button("Remover")
+                            .on_hover_text("Retirar da lista sem desconectar o aparelho")
+                            .clicked()
+                        {
+                            remove = Some(endpoint.clone());
+                        }
                     });
-                }
-            });
+                });
+            }
             clear = ui.button("Limpar recentes").clicked();
         });
         if let Some((endpoint, kind)) = prefill {
@@ -75,6 +123,8 @@ impl VectraApp {
         }
         if clear {
             self.recent_networks.clear();
+        } else if let Some(endpoint) = remove {
+            self.recent_networks.remove(&endpoint);
         }
     }
 
@@ -228,34 +278,65 @@ impl VectraApp {
                 );
                 ui.add_space(6.0);
                 ui.add_enabled_ui(enabled, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.vertical(|ui| {
-                            small(ui, "IP:PORTA DE PAREAMENTO");
-                            ui.add(
-                                singleline_input(
-                                    &mut self.pair_endpoint,
-                                    "192.168.1.20:37123",
-                                    240.0,
-                                )
-                                .char_limit(100),
-                            );
-                        });
-                        ui.vertical(|ui| {
-                            small(ui, "CÓDIGO DE 6 DÍGITOS");
-                            let code_out = singleline_input(&mut self.pair_code, "000000", 135.0)
-                                .id(egui::Id::new(PAIR_CODE_ID))
-                                .password(true)
-                                // Um dígito excedente deve invalidar a colagem, sem enviar só os seis primeiros.
-                                .char_limit(7)
-                                .show(ui);
-                            let mut code_state = code_out.state;
-                            code_state.clear_undoer();
-                            code_state.store(ui.ctx(), code_out.response.id);
-                        });
-                    });
+                    let address = ui
+                        .horizontal_wrapped(|ui| {
+                            let address = ui
+                                .vertical(|ui| {
+                                    small(ui, "IP:PORTA DE PAREAMENTO");
+                                    address_input(
+                                        &mut self.pair_endpoint,
+                                        "192.168.1.20:37123",
+                                        240.0,
+                                    )
+                                    .id(egui::Id::new("connections_pair_endpoint"))
+                                    .show(ui)
+                                })
+                                .inner;
+                            ui.vertical(|ui| {
+                                small(ui, "CÓDIGO DE 6 DÍGITOS");
+                                let code_out =
+                                    singleline_input(&mut self.pair_code, "000000", 135.0)
+                                        .id(egui::Id::new(PAIR_CODE_ID))
+                                        .password(true)
+                                        // Um dígito excedente deve invalidar a colagem, sem enviar só os seis primeiros.
+                                        .char_limit(7)
+                                        .show(ui);
+                                let mut code_state = code_out.state;
+                                code_state.clear_undoer();
+                                code_state.store(ui.ctx(), code_out.response.id);
+                            });
+                            address
+                        })
+                        .inner;
+                    let pair = parse_address(&self.pair_endpoint);
+                    address_feedback(ui, &self.pair_endpoint, &pair);
+                    let valid_code = PairingCode::is_valid(&self.pair_code);
+                    if !valid_code && !self.pair_code.is_empty() {
+                        ui.label(
+                            RichText::new("O código precisa de 6 dígitos de 0 a 9, sem espaços.")
+                                .size(12.0)
+                                .color(AMBER),
+                        );
+                    }
+                    if self.pair_endpoint.trim().is_empty()
+                        && let Ok(connection) = parse_address(&self.network_endpoint)
+                        && ui
+                            .button("Usar IP da conexão")
+                            .on_hover_text("Digite a porta do diálogo de pareamento.")
+                            .clicked()
+                    {
+                        edit_port(&mut self.pair_endpoint, address, &connection);
+                    }
                     ui.add_space(6.0);
-                    if primary_button(ui, enabled, "Parear este PC", 190.0).clicked() {
-                        let action = Endpoint::parse(&self.pair_endpoint).and_then(|endpoint| {
+                    if primary_button(
+                        ui,
+                        enabled && pair.is_ok() && valid_code,
+                        "Parear este PC",
+                        190.0,
+                    )
+                    .clicked()
+                    {
+                        let action = pair.and_then(|endpoint| {
                             clear_pair_code_state(ui.ctx());
                             PairingCode::parse(std::mem::take(&mut self.pair_code))
                                 .map(|code| NetworkAction::Pair { endpoint, code })
@@ -293,48 +374,49 @@ impl VectraApp {
             );
             ui.add_space(6.0);
             ui.add_enabled_ui(enabled, |ui| {
-                let address = ui.horizontal_wrapped(|ui| {
-                    let address = singleline_input(&mut self.network_endpoint, "192.168.1.20:38457", 290.0)
-                        .char_limit(100)
+                let (address, connection) = ui.horizontal_wrapped(|ui| {
+                    let address = address_input(&mut self.network_endpoint, "192.168.1.20:38457", 290.0)
+                        .id(egui::Id::new("connections_network_endpoint"))
                         .show(ui);
+                    let connection = parse_address(&self.network_endpoint);
                     let submit = ui.is_enabled()
                         && address.response.lost_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    if primary_button(ui, enabled, "Conectar transporte", 185.0).clicked() || submit
+                    if (primary_button(ui, enabled && connection.is_ok(), "Conectar transporte", 185.0).clicked() || submit)
+                        && let Ok(endpoint) = &connection
                     {
-                        match Endpoint::parse(&self.network_endpoint) {
-                            Ok(endpoint) => self.submit_network(NetworkAction::Connect {
-                                endpoint,
-                                kind: self.network_kind,
-                            }),
-                            Err(error) => self.report(error, true),
-                        }
+                        self.submit_network(NetworkAction::Connect {
+                            endpoint: endpoint.clone(),
+                            kind: self.network_kind,
+                        });
                     }
-                    address
+                    (address, connection)
                 }).inner;
-                if self.network_kind == NetworkKind::Wifi
-                    && !self.pair_endpoint.is_empty()
-                    && let Ok(pair) = Endpoint::parse(&self.pair_endpoint)
+                address_feedback(ui, &self.network_endpoint, &connection);
+                let mut prefix_source = None;
+                if let Ok(endpoint) = &connection
+                    && ui.button("Alterar porta").on_hover_text("Manter o IP e digitar a nova porta de conexão").clicked()
                 {
+                    prefix_source = Some(endpoint);
+                }
+                let pair = parse_address(&self.pair_endpoint);
+                if self.network_kind == NetworkKind::Wifi && let Ok(pair) = &pair {
                     if self.network_endpoint.trim().is_empty() {
                         if ui.button("Usar IP do pareamento")
                             .on_hover_text("Preencher só o IP. Digite a porta indicada na tela principal de Depuração sem fio.")
                             .clicked()
                         {
-                            self.network_endpoint = pair.connection_prefix();
-                            self.pending_network_selection = None;
-                            let cursor = egui::text::CCursor::new(self.network_endpoint.len());
-                            let mut state = address.state;
-                            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
-                            state.store(ui.ctx(), address.response.id);
-                            address.response.request_focus();
+                            prefix_source = Some(pair);
                         }
-                    } else if Endpoint::parse(&self.network_endpoint).as_ref() == Ok(&pair) {
+                    } else if connection.as_ref() == Ok(pair) {
                         ui.label(RichText::new("Esse endereço repete a porta de pareamento. Confira a porta na tela principal de Depuração sem fio.").size(12.0).color(AMBER));
+                    } else if let Ok(endpoint) = &connection && !pair.same_host(endpoint) {
+                        ui.label(RichText::new("O IP ou a interface difere do pareamento. Confira se o destino é o celular desejado.").size(12.0).color(AMBER));
                     }
                 }
-                if self.network_endpoint.trim_end().ends_with(':') {
-                    ui.label(RichText::new("Digite a porta de conexão após os dois-pontos (1 a 65535).").size(12.0).color(MUTED));
+                if let Some(source) = prefix_source {
+                    edit_port(&mut self.network_endpoint, address, source);
+                    self.pending_network_selection = None;
                 }
             });
             ui.add_space(4.0);
@@ -523,5 +605,50 @@ impl VectraApp {
             "Guia oficial Android: depuração por Wi-Fi",
             "https://developer.android.com/tools/adb#wireless-android11-command-line",
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_address_cannot_hide_a_suffix_after_the_widget_limit() {
+        let ctx = egui::Context::default();
+        let mut field = String::new();
+        let pasted = format!("{:<ADDRESS_LIMIT$} extra", "192.168.1.20:5555");
+        for events in [vec![], vec![egui::Event::Paste(pasted)]] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add(address_input(&mut field, "", 290.0)).request_focus();
+                    });
+                },
+            );
+        }
+        assert_eq!(field.len(), ADDRESS_LIMIT + 1);
+        assert!(parse_address(&field[..ADDRESS_LIMIT]).is_ok());
+        assert!(parse_address(&field).is_err());
+    }
+
+    #[test]
+    fn changing_port_keeps_the_interface_and_focus_but_requires_a_new_port() {
+        let ctx = egui::Context::default();
+        let mut field = "[fe80::1%3]:37001".to_owned();
+        let source = parse_address(&field).unwrap();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let address = address_input(&mut field, "", 290.0).show(ui);
+                let id = address.response.id;
+                edit_port(&mut field, address, &source);
+                assert!(ctx.memory(|memory| memory.has_focus(id)));
+            });
+        });
+        assert_eq!(field, "[fe80::1%3]:");
+        assert!(parse_address(&field).is_err());
     }
 }

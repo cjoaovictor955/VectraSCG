@@ -131,6 +131,9 @@ fn main() {
     } else if args.iter().any(|a| a.contains("printf 'manufacturer='")) {
         if dir.join("query-slow").exists() { fs::write(dir.join("query-running"), "").unwrap(); thread::sleep(Duration::from_secs(5)); }
         println!("manufacturer=Vectra\nmodel=Teste\nandroid=15\napi=35");
+        if args.iter().any(|a| a.contains("wm size")) {
+            println!("Physical size: 1440x3200\nOverride size: 1080x2400");
+        }
     } else if args.iter().any(|a| a == "dumpsys") && args.last().is_some_and(|a| a == "battery") {
         println!("level: 72\nscale: 100\ntemperature: 310\nstatus: 2");
     } else if args.last().is_some_and(|a| a == "/proc/meminfo") {
@@ -147,6 +150,10 @@ fn main() {
         if dir.join("launch-fail").exists() { println!("Starting: Intent {{ }}\nError: Permission Denial"); }
         else { println!("Starting: Intent {{ }}"); }
     } else if args.iter().any(|a| a == "input") {
+        if dir.join("timed-swipe").exists() && args.iter().any(|a| a == "swipe") {
+            let ms: u64 = args.last().unwrap().parse().unwrap();
+            thread::sleep(Duration::from_millis(ms.min(5000) + 150));
+        }
         if dir.join("sdk-denied").exists() {
             eprintln!("java.lang.SecurityException: Injecting input events requires INJECT_EVENTS");
             std::process::exit(255);

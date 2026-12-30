@@ -1,4 +1,21 @@
-# MCP exclusivo do desenvolvedor — VectraSCG 0.14.0
+# MCP exclusivo do desenvolvedor — VectraSCG 0.16.0
+
+## Controles e diagnóstico da versão 0.16
+
+O catálogo mantém 26 ferramentas. Use `vectra_dev_ui` com `{"page":"gestures","compact":false}` para ver o mapa de gestos. O preview não concede permissão, não consulta o Android nem envia entrada por conta própria. A página exige o painel completo e a galeria fechada.
+
+Em sessão autorizada, `vectra_overview` retorna também `display_size_natural_px`, um par [largura, altura] na orientação natural com a substituição de tamanho do Android quando presente, ou `null`. Não use as dimensões do vídeo reduzido como coordenadas do dispositivo. `vectra_command` aceita também `cima`, `baixo`, `esquerda`, `direita`, `tab`, `esc`, `backspace` e `delete`. Entrada exige controle, permissão MCP e sessão atual. Os comandos por coordenadas requerem Toque direto.
+
+Um build rejeitado continua sinalizado em `last_error` após reiniciar o backend. A limpeza das cópias locais só remove o executável de trabalho das pastas antigas com nome de hash, preservando arquivos desconhecidos.
+
+## Atualizar sem perder a conexão
+
+1. Se o cliente já estava aberto com uma versão anterior à 0.15, reconecte **somente o servidor VectraSCG** uma vez para carregar a ponte. Mantenha o mesmo executável e o argumento `--workspace`. A ponte é o processo que mantém o canal stdio com a IA.
+2. Execute `cargo build --release --locked` no workspace confiável. Após o primeiro catálogo ou chamada de ferramenta, a ponte acompanha o executável local e `target/release/vectra-dev-mcp.exe` a cada dois segundos quando livre. Ela considera o arquivo mais recente com conteúdo diferente. Não baixa código nem compila arquivos ao salvar. Proteja o workspace e o diretório de build. O hash identifica o conteúdo, sem autenticar sua procedência.
+3. Abra o painel MCP na interface de desenvolvimento ou consulte `vectra_dev_runtime`. O `transport_pid` permanece estável, o `supervisor_pid` muda e `supervisor_updates` aumenta. Confira `supervisor_version` e `sha256` para identificar o código ativo. A versão anunciada no primeiro `initialize` pertence à ponte. `backend_pid` e `backend_version` podem ser nulos enquanto a interface está fechada.
+4. Se `update_available` permanecer ativo, aguarde o fim dos pedidos, sessões Android (inclusive de visualização), consentimento ou operações locais. Chaves e conversa da Central de IA também impedem a troca. Desconecte a Central somente quando quiser descartar esse contexto. `vectra_dev_diagnostics` expõe a disponibilidade local em `mcp.reload_ready`. O aceite final é revalidado antes da saída.
+
+Cada candidato precisa negociar o protocolo, fornecer o catálogo e confirmar sua identidade antes de substituir o supervisor. Uma falha nessa preparação mantém o anterior disponível e sinaliza `last_error`. Gere outro build com hash diferente. A troca avisa o cliente por `notifications/tools/list_changed`. A janela fica fechada até um pedido explícito de preview, captura ou consentimento. Nenhuma autorização Android é transferida e nenhum pedido interrompido é repetido. Mudanças incompatíveis no próprio transporte ou na negociação inicial ainda podem exigir reconexão.
 
 ## Explorar o workspace por páginas
 
@@ -15,7 +32,7 @@ Ambas aceitam `limit` entre 1 e 500, com padrão 100, respeitam cancelamento e u
 
 `vectra_dev_diagnostics` inclui `tools.state` (checking, installing, failed, missing ou ready) e `requested_settings` com limites de vídeo, áudio, energia e prazo. São opções solicitadas localmente. Não confirmam o estado do painel físico nem o tráfego real. Nenhuma dessas consultas instala ferramentas ou altera a sessão.
 
-O supervisor 0.14.0 separa os identificadores internos dos enviados pelo cliente. Assim, um pedido com ID `vectra-internal-1` recebe a resposta correspondente. Em repouso com backend ativo, o supervisor aguarda até a próxima verificação de build. Respostas e EOF continuam acordando o supervisor imediatamente. **Reconecte o MCP uma vez** para carregar o supervisor novo e seu catálogo inicial. Não é preciso encerrar o cliente de IA.
+Os identificadores internos são separados dos enviados pelo cliente. Um pedido com ID `vectra-internal-1` recebe a resposta correspondente. Respostas e EOF acordam o processo imediatamente.
 
 ## Histórico
 
@@ -36,7 +53,7 @@ Na 0.12.1, o supervisor sem backend aguarda mensagens ou EOF sem verificações 
 - Background não publica repaint para um Context sem renderer. O destino de wakeup só é ligado ao abrir a UI; descoberta ADB e períodos do worker permanecem preservados.
 - Pareamento e desconexão ADB conferem o destino exato da confirmação. IPv6 equivalente é reconhecido sem depender da escrita textual; prompt nativo de pareamento continua compatível e o código permanece por stdin, omitido dos erros.
 
-A instalação atualiza arquivos/backend; **supervisor já carregado só adota as mudanças do próprio transporte após reconectar esse MCP uma vez no cliente**. Não encerre o cliente de IA ou ADB compartilhado. Abrir clientes, catálogo e consultas continua sem abrir janelas; sessões Android continuam manuais.
+A partir da versão 0.15, consulte a seção de atualização no início deste guia. As regras de migração de versões anteriores são históricas.
 
 
 ## Inicialização silenciosa — 0.11.1 (16/11/2026)
@@ -64,24 +81,24 @@ Chave e conversa ficam apenas em memória. Envio optativo, escopos separados e a
 - Transferências ganhou resumo dos registros retidos e filtros Todos, Em andamento, Concluídos e Falhas/cancelados. Contagens refletem arquivos concluídos, não bytes estimados do arquivo em andamento. Limpar histórico continua sem apagar arquivos.
 - Atalhos locais: Ctrl+1 Espelhamento, Ctrl+2 Central, Ctrl+3 Transferências, Ctrl+4 Conexões, Ctrl+5 Ações, Ctrl+6 Configuração, Ctrl+7 Tela quebrada, Ctrl+8 Privacidade, Ctrl+Shift+H Histórico e F1 ajuda. Não atuam no modo compacto nem por cima de consentimento/modais; foco SDL/atalhos Android permanecem próprios.
 - MCP: vectra_dev_diagnostics retorna o mesmo resumo; vectra_dev_search busca texto literal em um arquivo permitido (até 2 MiB, query até 256 bytes, até 50 linhas/240 caracteres por linha, números de linha e SHA-256). case_sensitive começa false. Respeita cancelamento, exclusões e recusa de links. Na versão 0.10.0 havia 24 ferramentas. O preview `page:history` abre o histórico.
-- Supervisor novo notifica tools/list_changed também na recarga explícita e registra falhas dessa ação em last_error. A instância do supervisor que já estava carregada conserva seu código até o cliente recarregar a conexão; a UI/worker recarrega automaticamente.
+- O supervisor notifica mudanças de catálogo também na recarga explícita e registra falhas em `last_error`.
 
 
 
 ## MCP persistente — 0.9.0 (16/11/2026)
 
-O executável MCP agora é um supervisor Rust que mantém stdio separado da janela. Initialize responde sem aguardar OpenGL; falha/fechamento da interface não encerra a conexão. O próximo pedido à interface tenta reabri-la. Pedidos interrompidos recebem erro de resultado desconhecido e nunca são repetidos automaticamente.
+A ponte mantém stdio durante a troca do supervisor. O fechamento do backend preserva a conexão. Pedidos interrompidos recebem erro de resultado desconhecido.
 
 Novas ferramentas (22 no total):
 - vectra_dev_runtime: versão/hash/PID do supervisor e interface, candidato local, recargas e último erro.
-- vectra_dev_reload: recarga explícita, sem reconectar a IA.
+- `vectra_dev_reload` reinicia a interface ativa no build do supervisor. Não inicia uma interface fechada nem força uma troca bloqueada.
 - vectra_dev_lifecycle: últimos 32 eventos limitados, sem capturar stderr Android/telas/texto digitado.
 
-Após cargo build --release --locked ou vectra_dev_cargo com build/release, o supervisor verifica target/release/vectra-dev-mcp.exe do workspace a cada 2 s. Só aplica candidato mais recente com hash diferente, sem pedidos em voo. A interface valida atomicamente ausência de sessão (inclusive somente visualizar), consentimento, preparação, consulta ou configuração em andamento antes de aceitar sair. Autorização Android não é restaurada. Atualização não baixa código da internet nem compila a cada salvamento. A janela é recriada automaticamente; a conexão stdio e identidade declarada do cliente são preservadas. O supervisor em si permanece na versão carregada até o cliente reiniciá-lo; runtime diferencia as versões.
+O supervisor e o backend utilizam a mesma cópia do executável durante a sessão.
 
-Binário da interface é copiado por SHA-256, com estágio atômico, para %LOCALAPPDATA%/VectraSCG/runtime/<hash>. Isso libera o binário do build para próximas compilações. Cópias locais permanecem para reutilização; não são backups do telefone. Falha de novo build fica diagnosticável; repetição automática desse hash é suspensa até outro candidato ou tentativa explícita. Não implemente retry de comandos Android nem mate ADB compartilhado. --mcp-worker é interno, não deve aparecer nas configurações dos clientes.
+O estágio atômico em `%LOCALAPPDATA%/VectraSCG/runtime/<hash>` libera o build para as próximas compilações. `--mcp-worker` e `--mcp-supervisor` são internos. Não os use na configuração de clientes.
 
-Migração: clientes já conectados ao servidor antigo precisam recarregar a conexão MCP UMA VEZ para iniciar o supervisor. Não encerre o cliente de IA ativo para isso. Depois, builds da interface são recarregados automaticamente. Modificações estruturais do supervisor/protocolo ainda podem exigir recarregar o cliente. O teste Test-Mcp.ps1 valida recarga explícita, morte apenas do filho de teste, recuperação, troca automática de candidato PE local de fixture, identidade/ausência de permissões e EOF. Fixture alterada nunca é distribuída.
+O teste `scripts/Test-Mcp.ps1` valida dois clientes, rejeição de um candidato inválido e duas trocas na mesma conexão, inclusive com a janela fechada. Use `-UpdateExecutable` para testar outro binário local confiável como candidato.
 
 
 ## Desempenho e configuração local (0.8.6)
@@ -90,7 +107,7 @@ O preview reutiliza os bytes RGBA do framebuffer, sem uma segunda cópia integra
 
 Na edição comum, Configuração resolve as informações do pacote MCP em um worker e guarda o resultado. **Rever pacote MCP** invalida essa informação, inclusive após uma falha. Instalar/cadastrar clientes ainda depende do botão explícito e revalida arquivos/workspace antes de escrever. Nenhuma busca de arquivos é feita a cada quadro da tela.
 
-Medição local optativa: `cargo test --release --locked measure_hot_paths -- --ignored --nocapture`. Executa apenas esse benchmark, sem Android; compara filtros repetidos e codificação PNG com as implementações anteriores. Não execute todos os testes ignorados: os outros quatro exigem aparelho/operador. Resultados e limites em VALIDACAO.md.
+Medição local optativa: `cargo test --release --locked measure_hot_paths -- --ignored --nocapture`. Executa apenas esse benchmark, sem Android; compara filtros repetidos e codificação PNG com as implementações anteriores. Execute testes optativos individualmente após conferir os requisitos de rede, aparelho ou interação.
 
 
 O executável **VectraSCG-Dev-MCP.exe** permite que uma IA de desenvolvimento leia e modifique o código Rust, execute Cargo, navegue pelas páginas da interface e receba imagens do renderer do VectraSCG. É uma ferramenta local para o desenvolvedor e seu cliente de IA confiável. O aplicativo comum **VectraSCG.exe não inicia um servidor MCP**. O pacote comum não inclui o executável de desenvolvimento.
@@ -205,7 +222,7 @@ O prazo de ferramenta de 200 s comporta o limite interno de 180 s do Cargo. O fo
 | `vectra_dev_ui` | Escolhe página, modo compacto e chassi para inspecionar a interface compilada. |
 | `vectra_dev_capture` | Retorna uma imagem PNG da interface egui como conteúdo de imagem MCP. |
 
-Leia `AGENTS.md`, localize os arquivos envolvidos, edite com a revisão atual, execute os testes pertinentes e recompile em release. Confira o build carregado em `vectra_dev_runtime` antes de usar `vectra_dev_ui` e `vectra_dev_capture`. O supervisor pode recarregar o backend quando a sessão e as operações permitirem. Alterações no próprio supervisor exigem reconectar o MCP.
+Consulte as instruções locais do projeto, localize os arquivos envolvidos, edite com a revisão atual, execute os testes pertinentes e recompile em release. Confira o build carregado em `vectra_dev_runtime` antes de usar `vectra_dev_ui` e `vectra_dev_capture`. A ponte atualiza o supervisor e o backend quando a sessão e as operações permitirem.
 
 O preview aceita `mirror`, `connections`, `commands`, `broken`, `privacy`, `settings`, `files`, `device`, `mcp`, `history`, `ai`, `ai_chat` e `quick`. `compact` aceita booleano. `design: "auto"` remove a escolha manual e `design: "gallery"` abre a galeria de chassis. A resposta informa os IDs dos chassis. Um ID inválido recusa a atualização. Não é possível mudar o preview durante o diálogo de consentimento.
 
@@ -251,7 +268,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-Mcp.ps1
 
 O script testa o executável release por stdio, a partir de outro diretório, com workspace Rust descartável dentro de `target/`. Verifica handshake, catálogo de 19 ferramentas, leitura/edição, recusa de revisão antiga e caminho externo, Cargo, recusa Android sem sessão e três imagens egui (Espelhamento, Configuração e MCP). Os PNGs são salvos **pelo cliente de teste** em `target/mcp-previews`. Não autoriza nem controla um Android. Fecha stdin e exige encerramento do próprio servidor; preserva os artefatos de teste para inspeção. Pode selecionar outro build com `-Executable CAMINHO`.
 
-As evidências desta entrega e as lacunas de Android físico estão em [VALIDACAO.md](VALIDACAO.md).
+Consulte as [notas da versão](https://github.com/cjoaovictor955/VectraSCG/releases/tag/v0.16.0) para conhecer as mudanças e os limites da validação com Android.
 
 
 ### Contratos de transporte revisados na 0.11.2

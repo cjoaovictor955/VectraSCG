@@ -71,6 +71,7 @@ pub struct Transfer {
     pub done: usize,
     pub bytes: u64,
     pub copied: u64,
+    push_time: Duration,
     pub destination: String,
     pub detail: String,
     cancelled: Arc<AtomicBool>,
@@ -79,6 +80,54 @@ pub struct Transfer {
 impl Transfer {
     pub fn cancellation_requested(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn confirm_push(&mut self, bytes: u64, elapsed: Duration) {
+        self.done += 1;
+        self.copied += bytes;
+        self.push_time += elapsed;
+    }
+
+    /// Bytes por segundo das chamadas push confirmadas, sem incluir fila ou pausas.
+    pub(crate) fn confirmed_rate(&self) -> Option<u64> {
+        if self.copied == 0 {
+            return None;
+        }
+        let rate =
+            (u128::from(self.copied) * 1_000_000_000).checked_div(self.push_time.as_nanos())?;
+        u64::try_from(rate).ok()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TransferSummary {
+    pub active: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    pub files: usize,
+    pub copied: u64,
+    pub can_control: bool,
+}
+
+impl TransferSummary {
+    pub fn from_rows(rows: &VecDeque<Transfer>) -> Self {
+        let mut summary = Self::default();
+        for row in rows {
+            match row.status {
+                Status::Queued | Status::Preparing | Status::Sending => {
+                    summary.active += 1;
+                    summary.can_control = summary.can_control || !row.cancellation_requested();
+                }
+                Status::Done => summary.done += 1,
+                Status::Failed => summary.failed += 1,
+                Status::Cancelled => summary.cancelled += 1,
+            }
+            // Falhas e cancelamentos também podem ter cópias já confirmadas.
+            summary.files = summary.files.saturating_add(row.done);
+            summary.copied = summary.copied.saturating_add(row.copied);
+        }
+        summary
     }
 }
 
@@ -304,6 +353,7 @@ impl FileQueue {
                 done: 0,
                 bytes: 0,
                 copied: 0,
+                push_time: Duration::ZERO,
                 destination: target.path().into(),
                 detail: "Aguardando preparação.".into(),
                 cancelled: cancelled.clone(),
@@ -411,12 +461,13 @@ fn walk(
         let mut names = HashSet::new();
         for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            let name = component(&entry.path())?;
+            let path = entry.path();
+            let name = component(&path)?;
             if !names.insert(name.to_lowercase()) {
                 return Err("Uma pasta contém nomes que diferem apenas por maiúsculas/minúsculas. Renomeie-os antes de copiar ao armazenamento compartilhado do Android.".into());
             }
             walk(
-                &entry.path(),
+                &path,
                 format!("{relative}/{name}"),
                 depth + 1,
                 plan,
@@ -448,7 +499,7 @@ fn prepare(paths: &[PathBuf], cancelled: &dyn Fn() -> bool) -> Result<Plan, Stri
         if !source.is_absolute() {
             return Err("O caminho do arquivo precisa ser absoluto.".into());
         }
-        if !seen.insert(source.clone()) {
+        if !seen.insert(source) {
             continue;
         }
         let original = component(source)?;
@@ -466,6 +517,37 @@ fn prepare(paths: &[PathBuf], cancelled: &dyn Fn() -> bool) -> Result<Plan, Stri
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
+
+fn directory_batches(
+    root: &str,
+    directories: Vec<String>,
+    mut send: impl FnMut(&[String]) -> Result<(), String>,
+) -> Result<(), String> {
+    // Materialize só o grupo atual de argumentos escapados, mesmo em árvores grandes.
+    let mut batch = Vec::with_capacity(directories.len().min(64));
+    let mut bytes = 0;
+    for directory in directories {
+        let path = quote(&format!("{root}/{directory}"));
+        let len = path.len() + 1; // Inclui o separador recomposto pelo ADB.
+        if len > 16_000 {
+            return Err(
+                "Caminho de destino excessivamente longo. Divida a estrutura de pastas.".into(),
+            );
+        }
+        if batch.len() == 64 || bytes + len > 16_000 {
+            send(&batch)?;
+            batch.clear();
+            bytes = 0;
+        }
+        bytes += len;
+        batch.push(path);
+    }
+    if !batch.is_empty() {
+        send(&batch)?;
+    }
+    Ok(())
+}
+
 fn copy_job(
     adb: &Path,
     serial: &str,
@@ -531,32 +613,13 @@ fn copy_job(
     // mkdir sem -p exige um lote novo, mesmo se relógio/PID/contador coincidirem.
     checkpoint()?;
     run(&["-s", serial, "shell", "mkdir", &quote(&root)])?;
-    let directories: Vec<_> = plan
-        .directories
-        .iter()
-        .map(|directory| quote(&format!("{root}/{directory}")))
-        .collect();
-    let mut start = 0;
-    while start < directories.len() {
-        let mut end = start;
-        let mut bytes = 0;
-        // Reserve um byte para o separador entre argumentos recompostos pelo ADB.
-        while end < directories.len() && end - start < 64 && bytes + directories[end].len() < 16000
-        {
-            bytes += directories[end].len() + 1;
-            end += 1;
-        }
-        if end == start {
-            return Err(
-                "Caminho de destino excessivamente longo. Divida a estrutura de pastas.".into(),
-            );
-        }
+    directory_batches(&root, plan.directories, |batch| {
         let mut args = vec!["-s", serial, "shell", "mkdir", "-p"];
-        args.extend(directories[start..end].iter().map(String::as_str));
+        args.extend(batch.iter().map(String::as_str));
         checkpoint()?;
         run(&args)?;
-        start = end;
-    }
+        Ok(())
+    })?;
     for file in &plan.files {
         checkpoint()?;
         let file_error = |error: String| format!("Falha em “{}”. {error}", file.relative);
@@ -569,12 +632,11 @@ fn copy_job(
         update(&|row| {
             row.detail = format!("Copiando {}", file.relative);
         });
+        let started = Instant::now();
         run(&["-s", serial, "push", source, &destination]).map_err(file_error)?;
+        let elapsed = started.elapsed();
         file.verify_source().map_err(file_error)?;
-        update(&|row| {
-            row.done += 1;
-            row.copied += file.bytes;
-        });
+        update(&|row| row.confirm_push(file.bytes, elapsed));
     }
     Ok(())
 }
@@ -605,11 +667,95 @@ mod tests {
             done: 0,
             bytes: 8000,
             copied: 0,
+            push_time: Duration::ZERO,
             destination: format!("/sdcard/Download/VectraSCG/teste-{id}"),
             detail: "Transferência de teste da fila de arquivos.".into(),
             cancelled: Arc::new(AtomicBool::new(false)),
         }));
         store
+    }
+
+    #[test]
+    fn average_rate_uses_total_confirmed_bytes_and_push_time() {
+        let store = history_fixture(1);
+        assert_eq!(store.snapshot()[0].confirmed_rate(), None);
+        store.edit(0, |row| {
+            row.files = 3;
+            row.confirm_push(1000, Duration::from_millis(500));
+            row.confirm_push(5000, Duration::from_secs(1));
+            row.status = Status::Failed;
+        });
+        let rows = store.snapshot();
+        assert_eq!((rows[0].done, rows[0].copied), (2, 6000));
+        assert_eq!(rows[0].confirmed_rate(), Some(4000));
+    }
+
+    #[test]
+    fn zero_bytes_or_unmeasurable_push_time_have_no_rate() {
+        let store = history_fixture(2);
+        store.edit(0, |row| row.confirm_push(0, Duration::from_secs(1)));
+        store.edit(1, |row| row.confirm_push(8000, Duration::ZERO));
+        assert!(
+            store
+                .snapshot()
+                .iter()
+                .all(|row| row.confirmed_rate().is_none())
+        );
+    }
+
+    #[test]
+    fn summary_counts_partial_results_and_respects_cancellation() {
+        let store = history_fixture(4);
+        store.edit(0, |row| {
+            row.confirm_push(8000, Duration::from_secs(2));
+            row.status = Status::Done;
+        });
+        store.edit(1, |row| {
+            row.files = 2;
+            row.confirm_push(100, Duration::from_secs(1));
+            row.status = Status::Failed;
+        });
+        store.edit(2, |row| row.status = Status::Cancelled);
+        assert!(store.cancel(3));
+        let summary = TransferSummary::from_rows(&store.snapshot());
+        assert_eq!(
+            (
+                summary.active,
+                summary.done,
+                summary.failed,
+                summary.cancelled
+            ),
+            (1, 1, 1, 1)
+        );
+        assert_eq!((summary.files, summary.copied), (2, 8100));
+        assert!(!summary.can_control);
+        store.clear_finished();
+        let summary = TransferSummary::from_rows(&store.snapshot());
+        assert_eq!((summary.active, summary.files, summary.copied), (1, 0, 0));
+    }
+
+    #[test]
+    fn directory_batches_count_escaped_bytes_and_stop_on_error() {
+        let mut sizes = Vec::new();
+        directory_batches(
+            "r",
+            vec!["a".repeat(15995), "b".into(), "'".into()],
+            |batch| {
+                sizes.push(batch.iter().map(|path| path.len() + 1).sum::<usize>());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(sizes, [16000, 16]);
+        assert!(directory_batches("r", vec!["a".repeat(15996)], |_| panic!("oversized")).is_err());
+        let mut calls = 0;
+        let result = directory_batches("r", vec!["a".into(); 130], |batch| {
+            calls += 1;
+            assert_eq!(batch.len(), 64);
+            Err("cancelled".into())
+        });
+        assert_eq!(result, Err("cancelled".into()));
+        assert_eq!(calls, 1);
     }
 
     #[test]
@@ -805,6 +951,7 @@ mod tests {
             .unwrap();
         let paused = wait(&queue, |row| row.detail == "Fila pausada.");
         assert_eq!((paused.done, paused.copied), (1, 3));
+        assert!(paused.push_time > Duration::ZERO);
         assert_eq!(
             fs::read_to_string(fixture.dir.join("push.log"))
                 .unwrap()

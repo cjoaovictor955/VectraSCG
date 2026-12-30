@@ -1,4 +1,8 @@
-# IA por API — VectraSCG 0.12.2
+# IA por API — VectraSCG 0.16.0
+
+O filtro local de modelos aceita várias palavras em qualquer ordem. O contador indica quantos itens correspondem à busca e é possível limpar o filtro sem consultar novamente a API. A lista carrega visualmente apenas as linhas visíveis.
+
+Com o rascunho vazio, escolha uma sugestão sobre USB, Wi-Fi ou vídeo. A sugestão só preenche o campo. Revise a pergunta e clique em **Enviar mensagem** para transmiti-la. O contador e **Limpar rascunho** funcionam localmente. Limpar o campo não desfaz um pedido já enviado. As confirmações das ações continuam separadas.
 
 Quando o envio falha, o rascunho continua editável. Se a API falhar depois de concluir uma ação aprovada, **Retomar resposta** envia novamente o histórico e os resultados já obtidos. As ações locais aceitas não são executadas de novo. O provedor pode cobrar pelo novo pedido. Use **Copiar resposta exibida** para levar ao clipboard o texto mostrado na conversa.
 

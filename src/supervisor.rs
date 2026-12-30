@@ -1,4 +1,4 @@
-//! Transporte estável: somente o processo de UI é substituído entre builds locais.
+//! O transporte mantém stdio. Cada supervisor e seu worker usam a mesma cópia por hash.
 use crate::{developer, fs_support, mcp, process};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,7 @@ use std::{
 };
 
 const BUILD_INTERVAL: Duration = Duration::from_secs(2);
+const REJECTED_BUILD: &str = "Build incompatível ou inválido. Supervisor anterior mantido.";
 
 fn read_lines(
     reader: impl Read,
@@ -193,6 +194,9 @@ impl Drop for Backend {
 }
 
 struct Runtime {
+    relay: bool,
+    transport_pid: u32,
+    swaps: u64,
     workspace: PathBuf,
     launcher: PathBuf,
     backend: Option<Backend>,
@@ -219,26 +223,30 @@ impl Runtime {
         }
         self.logs.push_back(message.chars().take(500).collect());
     }
-    fn candidate(&self) -> PathBuf {
-        let build = self.workspace.join("target/release/vectra-dev-mcp.exe");
-        let stamp = |p: &Path| {
+    fn candidate(&self) -> (PathBuf, Option<fs::Metadata>) {
+        let metadata = |p: &Path| {
             fs::symlink_metadata(p)
                 .ok()
                 .filter(|m| m.is_file() && !fs_support::is_link(m))
-                .and_then(|m| m.modified().ok())
         };
-        let safe = [
-            self.workspace.join("target"),
-            self.workspace.join("target/release"),
-            build.clone(),
-        ]
-        .iter()
-        .all(|p| fs::symlink_metadata(p).is_ok_and(|m| !fs_support::is_link(&m)));
-        if safe && stamp(&build).is_some() && stamp(&build) >= stamp(&self.launcher) {
-            build
-        } else {
-            self.launcher.clone()
+        let launcher = metadata(&self.launcher);
+        let target = self.workspace.join("target");
+        let release = target.join("release");
+        let build = release.join("vectra-dev-mcp.exe");
+        if build != self.launcher
+            && [&target, &release].iter().all(|p| {
+                fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !fs_support::is_link(&m))
+            })
+            && let Some(candidate) = metadata(&build)
+            && let Ok(stamp) = candidate.modified()
+            && launcher
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .is_none_or(|t| stamp >= t)
+        {
+            return (build, Some(candidate));
         }
+        (self.launcher.clone(), launcher)
     }
     fn fingerprint(path: &Path) -> Result<(String, Vec<u8>, SystemTime), String> {
         let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
@@ -266,26 +274,37 @@ impl Runtime {
         };
         let mut dirs = Vec::new();
         for entry in entries.flatten() {
-            let path = entry.path();
-            if entry.file_name().to_string_lossy() == keep_hash {
+            let name = entry.file_name();
+            let Some(hash) = name.to_str() else {
+                continue;
+            };
+            if hash == keep_hash || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
                 continue;
             }
+            let path = entry.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if meta.is_dir() && !fs_support::is_link(&meta) {
-                let stamp = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            if meta.is_dir()
+                && !fs_support::is_link(&meta)
+                && let Ok(worker) = fs::symlink_metadata(path.join("vectra-worker.exe"))
+                && worker.is_file()
+                && !fs_support::is_link(&worker)
+                && let Ok(stamp) = worker.modified()
+            {
                 dirs.push((stamp, path));
             }
         }
         dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (_, path) in dirs.into_iter().skip(2) {
-            let _ = fs::remove_dir_all(path);
+            // Não remova arquivos alheios nem estágios de outro transporte.
+            if fs::remove_file(path.join("vectra-worker.exe")).is_ok() {
+                let _ = fs::remove_dir(path);
+            }
         }
     }
-    fn start(&mut self) -> Result<bool, String> {
-        let candidate = self.candidate();
-        let (hash, bytes, stamp) = Self::fingerprint(&candidate)?;
+    fn stage(hash: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         let root = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -300,7 +319,7 @@ impl Runtime {
         if fs_support::is_link(&fs::symlink_metadata(&root).map_err(|e| e.to_string())?) {
             return Err("Pasta runtime não pode ser link.".into());
         }
-        let directory = root.join(&hash);
+        let directory = root.join(hash);
         fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
         if fs_support::is_link(&fs::symlink_metadata(&directory).map_err(|e| e.to_string())?) {
             return Err("Pasta do build não pode ser link.".into());
@@ -325,12 +344,12 @@ impl Runtime {
                     .create_new(true)
                     .open(&temp)
                     .map_err(|e| e.to_string())?;
-                file.write_all(&bytes)
+                file.write_all(bytes)
                     .and_then(|_| file.sync_all())
                     .map_err(|e| e.to_string())?;
                 drop(file);
                 if let Err(error) = fs_support::replace_file(&temp, &worker)
-                    && Self::fingerprint(&worker).map(|v| v.0).ok().as_ref() != Some(&hash)
+                    && Self::fingerprint(&worker).map(|v| v.0).ok().as_deref() != Some(hash)
                 {
                     return Err(error.to_string());
                 }
@@ -339,9 +358,23 @@ impl Runtime {
             let _ = fs::remove_file(&temp);
             staged?;
         }
-        let mut command = process::command(&worker);
+        Self::prune_runtime_copies(&root, hash);
+        Ok(worker)
+    }
+
+    fn spawn(&self, worker: &Path) -> Result<(Backend, Value, Value), String> {
+        let mut command = process::command(worker);
+        if !self.relay && self.transport_pid != 0 {
+            // Informação de exibição, nunca uma autorização.
+            command.env("VECTRA_MCP_SUPERVISOR_UPDATES", self.swaps.to_string());
+        }
+        let role = if self.relay {
+            "--mcp-supervisor"
+        } else {
+            "--mcp-worker"
+        };
         command
-            .args(["--mcp-worker", "--workspace"])
+            .args([role, "--workspace"])
             .arg(&self.workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -376,52 +409,193 @@ impl Runtime {
             "initialize",
             self.initialize.clone().ok_or("Inicialização MCP ausente")?,
         )?;
-        self.backend_version = handshake["serverInfo"]["version"]
-            .as_str()
-            .map(str::to_owned);
+        if handshake["protocolVersion"].as_str()
+            != self.initialize.as_ref().and_then(mcp::initialize_protocol)
+            || !handshake["serverInfo"]["version"].is_string()
+        {
+            return Err("O build não confirmou o protocolo MCP negociado.".into());
+        }
         send(
             backend.input.as_mut().unwrap(),
             &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         )?;
         let new_tools = backend.rpc("tools/list", json!({}))?;
+        if !new_tools["tools"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+        {
+            return Err("Catálogo MCP do novo build inválido.".into());
+        }
+        Ok((backend, handshake, new_tools))
+    }
+
+    fn start(&mut self) -> Result<bool, String> {
+        if self.relay {
+            let (candidate, _) = self.candidate();
+            return self.swap(&candidate, None).or_else(|err| {
+                if candidate == self.launcher {
+                    return Err(err);
+                }
+                let rejected = self.failed_hash.clone();
+                let launcher = self.launcher.clone();
+                let changed = self.swap(&launcher, None)?;
+                self.reject(rejected);
+                self.error = Some(err);
+                Ok(changed)
+            });
+        }
+        // Uma compilação durante a sessão não pode misturar versões.
+        let pinned = std::env::current_exe().map_err(|e| e.to_string())?;
+        let (backend, handshake, new_tools) = self.spawn(&pinned)?;
+        self.backend_version = handshake["serverInfo"]["version"]
+            .as_str()
+            .map(str::to_owned);
         let tools_changed = new_tools != self.tools;
         self.tools = new_tools;
-        self.loaded_stamp = stamp;
         self.backend = Some(backend);
-        self.loaded_hash = hash.clone();
-        self.loaded_path = candidate;
-        self.error = None;
-        Self::prune_runtime_copies(&root, &hash);
+        // Reiniciar o worker não resolve uma rejeição da ponte por hash.
+        self.error = self.failed_hash.as_ref().map(|_| REJECTED_BUILD.to_owned());
         self.log("Interface MCP iniciada e cliente restaurado.");
         Ok(tools_changed)
     }
-    fn newer_build(&mut self) -> Option<String> {
-        let candidate = self.candidate();
-        let metadata = fs::symlink_metadata(&candidate).ok()?;
-        if !metadata.is_file() || fs_support::is_link(&metadata) {
-            return None;
+
+    // Testa o candidato antes de pedir o encerramento do processo anterior.
+    // A fila externa continua limitada e nenhum pedido de cliente é reenviado.
+    fn swap(&mut self, source: &Path, expected: Option<&str>) -> Result<bool, String> {
+        let (hash, bytes, stamp) = Self::fingerprint(source)?;
+        if expected.is_some_and(|wanted| wanted != hash) {
+            return Err("Build mudou durante a leitura.".into());
         }
+        self.failed_hash = Some(hash.clone());
+        let path = Self::stage(&hash, &bytes)?;
+        drop(bytes);
+        let (mut next, _, catalog) = self.spawn(&path)?;
+        let swaps = self.swaps + u64::from(self.backend.is_some());
+        let ack = next.rpc(
+            "vectra/attach",
+            json!({
+                "transport_pid":std::process::id(),"supervisor_updates":swaps,
+                "source":source,"sha256":hash,"launcher":self.launcher,"stamp":stamp
+            }),
+        )?;
+        if ack["supervisor_pid"] != next.child.id() {
+            return Err("O novo supervisor não confirmou sua identidade.".into());
+        }
+        self.failed_hash = None;
+        if let Some(old) = &mut self.backend {
+            let retired = old.rpc("vectra/retire", json!({}))?;
+            if retired["ready"] != true {
+                return Err("Recarga adiada por uma sessão ou operação ativa.".into());
+            }
+            // O supervisor validado começa sem UI. Restaura apenas o estado técnico.
+            self.failed_hash = Some(hash.clone());
+            if next.rpc("vectra/resume", retired)?["ready"] != true {
+                return Err("Novo supervisor não confirmou a transição.".into());
+            }
+        }
+        let changed = self.tools != catalog;
+        self.backend = Some(next);
+        self.tools = catalog;
+        self.swaps = swaps;
+        self.loaded_stamp = stamp;
+        self.loaded_hash = hash;
+        self.loaded_path = source.to_owned();
+        self.failed_hash = None;
+        self.error = None;
+        Ok(changed)
+    }
+    fn reject(&mut self, hash: Option<String>) {
+        self.failed_hash = hash;
+        if let Some(old) = &mut self.backend {
+            let _ = old.rpc("vectra/rejected", json!({"sha256":self.failed_hash}));
+        }
+    }
+
+    // A sondagem é somente leitura. O ACK final do worker revalida o estado
+    // e impede que uma sessão seja iniciada entre a confirmação e a saída.
+    fn idle(&mut self) -> bool {
+        let Some(backend) = &mut self.backend else {
+            return true;
+        };
+        if self.relay {
+            backend
+                .rpc("vectra/ready", json!({}))
+                .is_ok_and(|v| v["ready"] == true)
+        } else {
+            backend
+                .rpc(
+                    "tools/call",
+                    json!({"name":"vectra_dev_diagnostics","arguments":{}}),
+                )
+                .is_ok_and(|v| v["structuredContent"]["mcp"]["reload_ready"] == true)
+        }
+    }
+
+    // Só o pipe do transporte pode chegar aqui. IDs externos são remapeados.
+    fn control(&mut self, method: &str, params: &Value, empty: bool) -> Value {
+        match method {
+            "vectra/attach" if self.transport_pid == 0 && self.backend.is_none() => {
+                let (Some(pid), Some(source), Some(launcher), Some(hash), Ok(stamp)) = (
+                    params["transport_pid"]
+                        .as_u64()
+                        .and_then(|id| u32::try_from(id).ok()),
+                    params["source"].as_str(),
+                    params["launcher"].as_str(),
+                    params["sha256"].as_str(),
+                    serde_json::from_value::<SystemTime>(params["stamp"].clone()),
+                ) else {
+                    return json!({"ready":false});
+                };
+                self.transport_pid = pid;
+                self.swaps = params["supervisor_updates"].as_u64().unwrap_or_default();
+                self.launcher = launcher.into();
+                self.loaded_path = source.into();
+                self.loaded_hash = hash.into();
+                self.loaded_stamp = stamp;
+                json!({"supervisor_pid":std::process::id()})
+            }
+            "vectra/ready" => json!({"ready":empty && self.idle()}),
+            "vectra/retire" if empty => {
+                let had_backend = self.backend.is_some();
+                json!({"ready":self.stop_worker().is_ok(),"reloads":self.reloads+1,"had_backend":had_backend})
+            }
+            "vectra/resume" if self.transport_pid != 0 && self.backend.is_none() => {
+                self.reloads = params["reloads"].as_u64().unwrap_or_default();
+                if params["had_backend"] == true && self.start().is_err() {
+                    return json!({"ready":false});
+                }
+                self.log("Supervisor atualizado na mesma conexão. Nenhuma operação repetida.");
+                json!({"ready":true})
+            }
+            "vectra/rejected" => {
+                self.failed_hash = params["sha256"].as_str().map(str::to_owned);
+                self.error = Some(REJECTED_BUILD.into());
+                self.log("Atualização recusada. Aguardando outro build.");
+                json!({})
+            }
+            _ => json!({"ready":false}),
+        }
+    }
+    fn newer_build(&mut self, candidate: &Path, metadata: Option<fs::Metadata>) -> Option<String> {
+        let metadata = metadata?;
         let stamp = metadata.modified().ok()?;
         if stamp <= self.loaded_stamp {
             return None;
         }
         let unchanged = self.observed.as_ref().is_some_and(|(path, len, time, _)| {
-            path == &candidate && *len == metadata.len() && *time == stamp
+            path == candidate && *len == metadata.len() && *time == stamp
         });
         if !unchanged {
-            let hash = Self::fingerprint(&candidate).ok()?.0;
-            self.observed = Some((candidate, metadata.len(), stamp, hash));
+            let hash = Self::fingerprint(candidate).ok()?.0;
+            self.observed = Some((candidate.to_owned(), metadata.len(), stamp, hash));
         }
         self.observed
             .as_ref()
-            .map(|(_, _, _, hash)| hash.clone())
-            .filter(|hash| hash != &self.loaded_hash && Some(hash) != self.failed_hash.as_ref())
+            .map(|(_, _, _, hash)| hash)
+            .filter(|&hash| hash != &self.loaded_hash && Some(hash) != self.failed_hash.as_ref())
+            .cloned()
     }
-    fn reload(&mut self) -> Result<(), String> {
-        if self.backend.is_none() {
-            self.log("Interface fechada; o próximo pedido usará o build mais recente.");
-            return Ok(());
-        }
+    fn stop_worker(&mut self) -> Result<(), String> {
         if let Some(backend) = &mut self.backend {
             if backend.input.is_none() {
                 backend.finish()?;
@@ -440,13 +614,32 @@ impl Runtime {
         }
         self.backend = None;
         self.backend_version = None;
+        Ok(())
+    }
+    fn reload(&mut self) -> Result<(), String> {
+        if self.backend.is_none() {
+            self.log("Interface fechada; o próximo pedido usará o build mais recente.");
+            return Ok(());
+        }
+        self.stop_worker()?;
         let _ = self.start()?;
         self.reloads += 1;
         self.log("Build recarregado sem encerrar o transporte da IA.");
         Ok(())
     }
-    fn snapshot(&self) -> Value {
-        json!({"backend_version":self.backend_version,"update_available":self.observed.as_ref().is_some_and(|(_,_,stamp,hash)| *stamp > self.loaded_stamp && hash != &self.loaded_hash),"supervisor_version":env!("CARGO_PKG_VERSION"),"supervisor_pid":std::process::id(),"backend_pid":self.backend.as_ref().map(|b|b.child.id()),"loaded_build":self.loaded_path,"sha256":self.loaded_hash,"candidate":self.candidate(),"reloads":self.reloads,"last_error":self.error,"startup":"sob demanda; catálogo/ping/runtime não iniciam interface; worker começa oculto","auto_update":"build local verificado a cada 2 s com worker ativo; não reabre interface encerrada; recarga sem pedidos e sem sessão/consentimento Android","workspace":self.workspace})
+    fn snapshot(&mut self) -> Value {
+        let (candidate, metadata) = self.candidate();
+        let update = self.newer_build(&candidate, metadata).is_some();
+        json!({
+            "transport_pid":self.transport_pid,"supervisor_updates":self.swaps,
+            "supervisor_version":env!("CARGO_PKG_VERSION"),"supervisor_pid":std::process::id(),
+            "backend_pid":self.backend.as_ref().map(|b|b.child.id()),"backend_version":self.backend_version,
+            "update_available":update,"loaded_build":self.loaded_path,"sha256":self.loaded_hash,
+            "candidate":candidate,"reloads":self.reloads,"last_error":self.error,
+            "startup":"Catálogo, ping e runtime não abrem janela. O worker começa oculto.",
+            "auto_update":"Supervisor e worker usam o mesmo build local. Verificação a cada 2 s, troca quando livre, sem reabrir a janela.",
+            "workspace":self.workspace
+        })
     }
 }
 
@@ -454,6 +647,10 @@ pub fn run() -> Result<(), String> {
     let workspace = developer::from_args()?;
     let (wake, awakened) = mpsc::sync_channel(1);
     let mut runtime = Runtime {
+        relay: std::env::args_os().nth(1).as_deref()
+            != Some(std::ffi::OsStr::new("--mcp-supervisor")),
+        transport_pid: 0,
+        swaps: 0,
         workspace: workspace.root().to_owned(),
         launcher: std::env::current_exe().map_err(|e| e.to_string())?,
         backend: None,
@@ -531,18 +728,23 @@ pub fn run() -> Result<(), String> {
                 )?;
             }
         }
-        if ready
+        if runtime.relay
+            && ready
             && runtime.backend.is_some()
             && pending.ids.is_empty()
             && checked.elapsed() >= BUILD_INTERVAL
         {
             checked = Instant::now();
+            let (candidate, metadata) = runtime.candidate();
             if !runtime.loaded_hash.is_empty()
-                && let Some(hash) = runtime.newer_build()
+                && let Some(hash) = runtime.newer_build(&candidate, metadata)
+                && runtime.idle()
             {
-                if let Err(error) = runtime.reload() {
-                    if runtime.backend.is_none() {
-                        runtime.failed_hash = Some(hash);
+                // A sondagem pode demorar. Revalide a origem e o hash antes da troca.
+                let (source, _) = runtime.candidate();
+                if let Err(error) = runtime.swap(&source, Some(&hash)) {
+                    if runtime.failed_hash.as_ref() == Some(&hash) {
+                        runtime.reject(Some(hash));
                     }
                     runtime.error = Some(error);
                 } else {
@@ -558,7 +760,7 @@ pub fn run() -> Result<(), String> {
             Err(mpsc::TryRecvError::Empty) => {
                 // Pipes acordam o supervisor imediatamente. O prazo só acompanha
                 // término do filho/build; não impõe atraso a respostas prontas.
-                if runtime.backend.is_some() {
+                if runtime.backend.is_some() && (runtime.relay || !pending.ids.is_empty()) {
                     let _ = awakened.recv_timeout(pending.wait_timeout(checked.elapsed()));
                 } else {
                     let _ = awakened.recv();
@@ -634,7 +836,12 @@ pub fn run() -> Result<(), String> {
             }
             continue;
         }
-        if method == "tools/list" {
+        if !runtime.relay && method.starts_with("vectra/") && is_internal_id(&message) {
+            let value = runtime.control(method, &message["params"], pending.ids.is_empty());
+            send(&mut output, &result(id.unwrap(), value))?;
+            continue;
+        }
+        if !runtime.relay && method == "tools/list" {
             // Clientes consultam o catálogo ao abrir/reconectar. Isso não pede uma janela.
             send(
                 &mut output,
@@ -645,7 +852,8 @@ pub fn run() -> Result<(), String> {
         let name = message["params"]["name"].as_str().unwrap_or_default();
         let empty_args = json!({});
         let arguments = message["params"].get("arguments").unwrap_or(&empty_args);
-        if method == "tools/call"
+        if !runtime.relay
+            && method == "tools/call"
             && matches!(
                 name,
                 "vectra_dev_runtime" | "vectra_dev_reload" | "vectra_dev_lifecycle"
@@ -711,14 +919,15 @@ pub fn run() -> Result<(), String> {
             }
             continue;
         };
-        if method != "tools/call" {
+        if method != "tools/call" && !(runtime.relay && method == "tools/list") {
             send(
                 &mut output,
                 &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Método MCP não disponível"}}),
             )?;
             continue;
         }
-        if runtime.backend.is_none()
+        if !runtime.relay
+            && runtime.backend.is_none()
             && let Err(error) = mcp::operation(name, arguments)
         {
             send(&mut output, &failure(id, &error))?;
@@ -853,29 +1062,45 @@ mod tests {
         assert!(rx.recv().is_err());
     }
     #[test]
-    fn internal_rpc_ids_are_filtered_and_old_runtime_copies_pruned() {
+    fn internal_rpc_ids_are_filtered() {
         assert!(is_internal_id(
             &json!({"jsonrpc":"2.0","id":"vectra-internal-1","result":{}})
         ));
         assert!(!is_internal_id(
             &json!({"jsonrpc":"2.0","id":1,"result":{}})
         ));
+    }
+
+    #[test]
+    fn pruning_keeps_current_and_two_newest_workers_without_deleting_other_files() {
         let fixture = crate::test_support::Fixture::new();
         let runtime_dir = fixture.dir.join("runtime");
         fs::create_dir(&runtime_dir).unwrap();
-        for name in ["old1", "old2", "old3", "keep"] {
-            let dir = runtime_dir.join(name);
+        let hash = |index| format!("{index:064x}");
+        let worker = |index| runtime_dir.join(hash(index)).join("vectra-worker.exe");
+        for index in 0..5 {
+            let dir = runtime_dir.join(hash(index));
             fs::create_dir(&dir).unwrap();
-            fs::write(dir.join("marker.txt"), name).unwrap();
-            std::thread::sleep(Duration::from_millis(15));
+            let file = fs::File::create(worker(index)).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + index))
+                .unwrap();
         }
-        Runtime::prune_runtime_copies(&runtime_dir, "keep");
-        assert!(runtime_dir.join("keep").is_dir());
-        let remaining = fs::read_dir(&runtime_dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name() != "keep")
-            .count();
-        assert_eq!(remaining, 2);
+        let marker = runtime_dir.join(hash(1)).join("preserve.txt");
+        fs::write(&marker, "preservado").unwrap();
+        let other = runtime_dir.join("external");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("vectra-worker.exe"), "outro").unwrap();
+
+        Runtime::prune_runtime_copies(&runtime_dir, &hash(0));
+        assert!(worker(0).is_file());
+        assert!(!worker(1).exists());
+        assert!(!runtime_dir.join(hash(2)).exists());
+        assert!(worker(3).is_file());
+        assert!(worker(4).is_file());
+        assert_eq!(fs::read_to_string(marker).unwrap(), "preservado");
+        assert_eq!(
+            fs::read_to_string(other.join("vectra-worker.exe")).unwrap(),
+            "outro"
+        );
     }
 }

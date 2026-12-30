@@ -4,6 +4,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const MAX_BITRATE_MBPS: u8 = 32;
+
+/// Maior taxa inteira que cabe na meta se o encoder mantiver a taxa solicitada.
+pub fn rate_for_budget(megabytes: u32, duration: Duration) -> Option<u8> {
+    // Unidades decimais. A divisão inteira evita arredondar para cima na fronteira.
+    let rate = (u128::from(megabytes) * 8_000_000_000).checked_div(duration.as_nanos())?;
+    (rate > 0).then_some(rate.min(u128::from(MAX_BITRATE_MBPS)) as u8)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Codec {
     #[default]
@@ -94,6 +103,26 @@ impl FrameHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn budget_rate_rounds_down_at_exact_decimal_megabyte_boundaries() {
+        let half_hour = Duration::from_secs(1800);
+        assert_eq!(rate_for_budget(224, half_hour), None);
+        assert_eq!(rate_for_budget(225, half_hour), Some(1));
+        assert_eq!(rate_for_budget(1000, half_hour), Some(4));
+        assert_eq!(rate_for_budget(15, Duration::from_secs(60)), Some(2));
+        assert_eq!(
+            rate_for_budget(15, Duration::from_nanos(60_000_000_001)),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn budget_rate_never_exceeds_manual_limit_or_accepts_zero_duration() {
+        assert_eq!(rate_for_budget(u32::MAX, Duration::from_secs(1)), Some(32));
+        assert_eq!(rate_for_budget(1000, Duration::ZERO), None);
+        assert_eq!(rate_for_budget(0, Duration::from_secs(60)), None);
+    }
 
     #[test]
     fn scrcpy_fps_accepts_idle_and_skipped_frames_but_not_unrelated_logs() {

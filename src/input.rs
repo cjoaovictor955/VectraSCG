@@ -64,27 +64,31 @@ const SYSTEM: &[u8] = &[
 ];
 
 pub fn hid_script(key: Key) -> String {
+    // A página Keyboard/Keypad (0x07) usa um byte neste descritor.
+    let keyboard = |usage: u8| (KEYBOARD, vec![usage]);
+    let consumer = |usage: u16| (CONSUMER, usage.to_le_bytes().to_vec());
     let (descriptor, pressed) = match key {
-        Key::Enter => (KEYBOARD, vec![0x28]),
-        Key::Delete => (KEYBOARD, vec![0x2a]),
+        Key::Enter => keyboard(0x28),
+        Key::Escape => keyboard(0x29),
+        Key::Delete => keyboard(0x2a),
+        Key::Tab => keyboard(0x2b),
+        Key::ForwardDelete => keyboard(0x4c),
+        Key::Right => keyboard(0x4f),
+        Key::Left => keyboard(0x50),
+        Key::Down => keyboard(0x51),
+        Key::Up => keyboard(0x52),
         Key::Wake => (SYSTEM, vec![3]),
-        key => {
-            let usage: u16 = match key {
-                Key::Back => 0x224,
-                Key::Home => 0x223,
-                Key::Recents => 0x29f,
-                Key::VolumeUp => 0xe9,
-                Key::VolumeDown => 0xea,
-                Key::Power => 0x30,
-                Key::Mute => 0xe2,
-                Key::PlayPause => 0xcd,
-                Key::Next => 0xb5,
-                Key::Previous => 0xb6,
-                Key::StopMedia => 0xb7,
-                Key::Enter | Key::Delete | Key::Wake => unreachable!(),
-            };
-            (CONSUMER, usage.to_le_bytes().to_vec())
-        }
+        Key::Back => consumer(0x224),
+        Key::Home => consumer(0x223),
+        Key::Recents => consumer(0x29f),
+        Key::VolumeUp => consumer(0xe9),
+        Key::VolumeDown => consumer(0xea),
+        Key::Power => consumer(0x30),
+        Key::Mute => consumer(0xe2),
+        Key::PlayPause => consumer(0xcd),
+        Key::Next => consumer(0xb5),
+        Key::Previous => consumer(0xb6),
+        Key::StopMedia => consumer(0xb7),
     };
     let released = vec![0u8; pressed.len()];
     // O utilitário nativo aguarda o registro no InputReader antes do primeiro evento.
@@ -169,6 +173,40 @@ mod tests {
         assert!(hid_script(Key::Home).contains("\"report\":[35, 2]"));
         assert!(hid_script(Key::Recents).contains("\"report\":[159, 2]"));
         assert!(!back.contains("keyevent"));
+    }
+    #[test]
+    fn keyboard_navigation_presses_and_releases_one_hid_usage() {
+        use serde_json::{Value, json};
+        for (key, usage) in [
+            (Key::Enter, 40),
+            (Key::Escape, 41),
+            (Key::Delete, 42),
+            (Key::Tab, 43),
+            (Key::ForwardDelete, 76),
+            (Key::Right, 79),
+            (Key::Left, 80),
+            (Key::Down, 81),
+            (Key::Up, 82),
+        ] {
+            let events: Vec<Value> = hid_script(key)
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(events[0]["command"], "register", "{key:?}");
+            assert_eq!(events[0]["descriptor"], json!(KEYBOARD), "{key:?}");
+            let reports: Vec<_> = events
+                .iter()
+                .filter(|event| event["command"] == "report")
+                .collect();
+            assert_eq!(
+                reports,
+                [
+                    &json!({"id":1,"command":"report","report":[usage]}),
+                    &json!({"id":1,"command":"report","report":[0]}),
+                ],
+                "{key:?}"
+            );
+        }
     }
     #[test]
     fn media_keys_use_consumer_reports_with_release() {

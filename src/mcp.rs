@@ -58,6 +58,7 @@ pub enum PreviewPage {
     Mirror,
     Connections,
     Commands,
+    Gestures,
     Broken,
     Privacy,
     Settings,
@@ -70,10 +71,11 @@ pub enum PreviewPage {
     Quick,
 }
 impl PreviewPage {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Mirror,
         Self::Connections,
         Self::Commands,
+        Self::Gestures,
         Self::Broken,
         Self::Privacy,
         Self::Settings,
@@ -90,6 +92,7 @@ impl PreviewPage {
             Self::Mirror => "mirror",
             Self::Connections => "connections",
             Self::Commands => "commands",
+            Self::Gestures => "gestures",
             Self::Broken => "broken",
             Self::Privacy => "privacy",
             Self::Settings => "settings",
@@ -146,6 +149,7 @@ pub struct Call {
     pub reply: mpsc::Sender<Result<Value, String>>,
 }
 pub struct Endpoint {
+    pub supervisor_updates: Option<u64>,
     pub workspace: PathBuf,
     pub calls: mpsc::Receiver<Call>,
     pub alive: Arc<AtomicBool>,
@@ -214,6 +218,9 @@ pub fn start(ctx: Option<eframe::egui::Context>, workspace: Arc<Workspace>) -> E
         );
     });
     Endpoint {
+        supervisor_updates: std::env::var("VECTRA_MCP_SUPERVISOR_UPDATES")
+            .ok()
+            .and_then(|v| v.parse().ok()),
         calls,
         alive,
         workspace: root,
@@ -238,12 +245,12 @@ fn build_tools() -> Vec<Value> {
     for (name, description, read_only) in [
         (
             "vectra_dev_runtime",
-            "Estado do supervisor, processo da interface, build e atualização pendente.",
+            "Transporte, supervisor, interface, hash do build, trocas automáticas e atualização pendente.",
             true,
         ),
         (
             "vectra_dev_reload",
-            "Recarrega o build local sem perder stdio; recusado durante sessão, consentimento ou operação Android.",
+            "Reinicia a interface ativa no build do supervisor, sem perder stdio. A troca de build é automática quando livre.",
             false,
         ),
         (
@@ -364,7 +371,7 @@ fn build_tools() -> Vec<Value> {
     );
     add(
         "vectra_command",
-        "Envia um comando da lista permitida (voltar, inicio, recentes, mídia, teclado; toque/arraste/texto ASCII somente SDK). Não aceita shell. Êxito confirma envio, não resposta visual.",
+        "Lista permitida com voltar, inicio, recentes, mídia, teclado, cima, baixo, esquerda, direita, tab, esc, enter, apagar (backspace) e delete. Toque, arraste e texto ASCII exigem SDK. Êxito confirma só o envio.",
         json!({"session_id":session,"command":{"type":"string","minLength":1,"maxLength":1200}}),
         &["session_id", "command"],
         false,
@@ -549,10 +556,10 @@ pub(crate) fn operation(name: &str, args: &Value) -> Result<Operation, String> {
             {
                 return Err("ID de chassi desconhecido.".into());
             }
-            if page == PreviewPage::Quick
+            if matches!(page, PreviewPage::Quick | PreviewPage::Gestures)
                 && (args["compact"] == true || args["design"] == "gallery")
             {
-                return Err("Busca rápida exige o painel completo e a galeria fechada.".into());
+                return Err("Esta página exige o painel completo e a galeria fechada.".into());
             }
             let viewport = if let Some(viewport) = args.get("viewport") {
                 let object = viewport.as_object().ok_or("viewport deve ser objeto.")?;
@@ -669,7 +676,7 @@ pub fn outcome_result(outcome: Outcome) -> Value {
             json!({"apps":apps.iter().map(|app| json!({"package":app.package(),"component":app.component()})).collect::<Vec<_>>()}),
         ),
         Outcome::Data(Data::Overview(info)) => text_result(
-            json!({"manufacturer":info.manufacturer,"model":info.model,"android":info.android,"api":info.api,"battery_percent":info.battery,"battery_celsius":info.temperature,"charging":info.charging,"ram_available_total_bytes":info.ram,"storage_available_total_bytes":info.storage,"warnings":info.warnings}),
+            json!({"manufacturer":info.manufacturer,"model":info.model,"android":info.android,"api":info.api,"display_size_natural_px":info.display_size,"battery_percent":info.battery,"battery_celsius":info.temperature,"charging":info.charging,"ram_available_total_bytes":info.ram,"storage_available_total_bytes":info.storage,"warnings":info.warnings}),
         ),
     }
 }

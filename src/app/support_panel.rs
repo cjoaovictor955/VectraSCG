@@ -36,22 +36,22 @@ const QUICK_ACTIONS: &[(QuickAction, &str, &str)] = &[
     (
         QuickAction::Page(Page::Device),
         "Central do Android",
-        "apps bateria armazenamento",
+        "apps aplicativos instalados bateria armazenamento memoria ram espaco lancador",
     ),
     (
         QuickAction::Page(Page::Files),
         "Transferências",
-        "transferencias arquivos copiar",
+        "arquivos copiar enviar fila pausar retomar cancelar lotes pasta apk",
     ),
     (
         QuickAction::Page(Page::Connections),
         "Conexões",
-        "conexoes usb wifi bluetooth parear",
+        "usb wifi bluetooth pan parear pareamento conectar conexao rede ip porta codigo tcp",
     ),
     (
         QuickAction::Page(Page::Commands),
         "Ações rápidas",
-        "acoes comandos atalhos",
+        "comandos atalhos console",
     ),
     (
         QuickAction::Page(Page::Settings),
@@ -71,12 +71,12 @@ const QUICK_ACTIONS: &[(QuickAction, &str, &str)] = &[
     (
         QuickAction::History,
         "Abrir histórico",
-        "historico atividade eventos erros",
+        "atividade eventos erros falhas logs",
     ),
     (
         QuickAction::Ai,
         "Abrir Central de IA",
-        "api conversa modelos",
+        "api conversa modelos chat assistente inteligencia artificial",
     ),
     (
         QuickAction::CopyDiagnostics,
@@ -87,11 +87,12 @@ const QUICK_ACTIONS: &[(QuickAction, &str, &str)] = &[
 
 pub(super) struct QuickSearch {
     query: String,
+    matches: Vec<(QuickAction, &'static str)>,
     focus: bool,
     selected: usize,
 }
 
-fn fold_pt(s: &str) -> String {
+pub(super) fn fold_accents(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars().flat_map(|c| c.to_lowercase()) {
         out.push(match ch {
@@ -100,7 +101,7 @@ fn fold_pt(s: &str) -> String {
             'í' => 'i',
             'ó' | 'ô' | 'õ' => 'o',
             'ú' | 'ü' => 'u',
-            '\u{300}'..='\u{303}' | '\u{308}' | '\u{327}' | '-' | '‑' | '‐' | '.' => continue,
+            '\u{300}'..='\u{303}' | '\u{308}' | '\u{327}' => continue,
             'ç' => 'c',
             other => other,
         });
@@ -108,23 +109,59 @@ fn fold_pt(s: &str) -> String {
     out
 }
 
+fn fold_pt(s: &str) -> String {
+    let mut out = fold_accents(s);
+    out.retain(|c| !matches!(c, '-' | '‑' | '‐' | '.'));
+    out
+}
+
 fn quick_matches(query: &str) -> impl Iterator<Item = (QuickAction, &'static str)> {
-    static INDEX: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    static INDEX: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
     let index = INDEX.get_or_init(|| {
         QUICK_ACTIONS
             .iter()
-            .map(|(_, label, keywords)| fold_pt(&format!("{label} {keywords}")))
+            .map(|(_, label, keywords)| (fold_pt(label), fold_pt(keywords)))
             .collect()
     });
     let folded = fold_pt(query);
     let only_punctuation = !query.trim().is_empty() && folded.trim().is_empty();
-    QUICK_ACTIONS
+    let mut ranked: Vec<_> = QUICK_ACTIONS
         .iter()
         .zip(index)
-        .filter_map(move |(&(action, label, _), entry)| {
-            (!only_punctuation && folded.split_whitespace().all(|word| entry.contains(word)))
-                .then_some((action, label))
+        .filter_map(|(&(action, label, _), (title, aliases))| {
+            if only_punctuation {
+                return None;
+            }
+            let score = folded.split_whitespace().try_fold(0, |score, term| {
+                let strength = if title.split_whitespace().any(|word| word == term) {
+                    4
+                } else if aliases.split_whitespace().any(|word| word == term) {
+                    3
+                } else if title.split_whitespace().any(|word| word.starts_with(term)) {
+                    2
+                } else if aliases
+                    .split_whitespace()
+                    .any(|word| word.starts_with(term))
+                {
+                    1
+                } else if title.contains(term) || aliases.contains(term) {
+                    0
+                } else {
+                    return None;
+                };
+                Some(score + strength)
+            })?;
+            Some((score, action, label))
         })
+        .collect();
+    // Em consultas ambíguas, Enter deve navegar antes de substituir o clipboard.
+    ranked.sort_by_key(|&(score, action, _)| {
+        (
+            action == QuickAction::CopyDiagnostics,
+            std::cmp::Reverse(score),
+        )
+    });
+    ranked.into_iter().map(|(_, action, label)| (action, label))
 }
 
 impl VectraApp {
@@ -144,6 +181,7 @@ impl VectraApp {
         if self.can_open_quick_search() {
             self.quick_search = Some(QuickSearch {
                 query: String::new(),
+                matches: quick_matches("").collect(),
                 focus: true,
                 selected: 0,
             });
@@ -168,14 +206,17 @@ impl VectraApp {
             .show(ctx, |ui| {
                 let width = (ctx.content_rect().width() - 64.0).clamp(200.0, 460.0);
                 ui.set_width(width);
-                ui.horizontal(|ui| {
-                    ui.heading("Busca rápida");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Fechar").clicked() {
-                            ui.close();
-                        }
-                    });
-                });
+                let heading = ui
+                    .horizontal(|ui| {
+                        let heading = ui.heading("Busca rápida");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Fechar").clicked() {
+                                ui.close();
+                            }
+                        });
+                        heading.id
+                    })
+                    .inner;
                 let input_id = egui::Id::new("quick_search_query");
 
                 let focused = ui.memory(|memory| memory.has_focus(input_id));
@@ -185,34 +226,41 @@ impl VectraApp {
                 let submit = pressed(egui::Key::Enter);
                 let up = pressed(egui::Key::ArrowUp);
                 let down = pressed(egui::Key::ArrowDown);
-                if up || down {
+                let first = pressed(egui::Key::PageUp);
+                let last = pressed(egui::Key::PageDown);
+                let navigating = up || down || first || last;
+                if navigating {
                     // A navegação espacial do egui é agendada antes do consumo da tecla.
                     ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
                 }
-                let input = ui.add(
-                    egui::TextEdit::singleline(&mut search.query)
-                        .id(input_id)
-                        .char_limit(96)
-                        .desired_width(width)
-                        .hint_text("Busque uma página ou ação local"),
-                );
+                let input = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut search.query)
+                            .id(input_id)
+                            .char_limit(96)
+                            .desired_width(width)
+                            .hint_text("Ex.: pareamento Wi-Fi, memória RAM, IA"),
+                    )
+                    .labelled_by(heading);
                 if !ui.is_sizing_pass() && std::mem::take(&mut search.focus) {
                     input.request_focus();
                 }
-                ui.label(
-                    RichText::new("Selecione com as setas · Enter abre · Esc fecha")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-                let matches: Vec<_> = quick_matches(&search.query).collect();
-                if input.changed() || search.selected >= matches.len() {
+                if input.changed() {
+                    search.matches = quick_matches(&search.query).collect();
                     search.selected = 0;
                 }
+                let matches = &search.matches;
                 if matches.is_empty() {
-                    ui.label("Nenhum resultado.");
+                    ui.label(
+                        "Nenhum resultado. Tente menos palavras ou pressione Esc para fechar.",
+                    );
                     return None;
                 }
-                if up {
+                if first {
+                    search.selected = 0;
+                } else if last {
+                    search.selected = matches.len() - 1;
+                } else if up {
                     search.selected = search.selected.checked_sub(1).unwrap_or(matches.len() - 1);
                 } else if down {
                     search.selected = (search.selected + 1) % matches.len();
@@ -220,18 +268,27 @@ impl VectraApp {
                 if submit {
                     return Some(matches[search.selected].0);
                 }
+                ui.label(
+                    RichText::new(format!(
+                        "{} de {} · Setas · PgUp/PgDn · Enter confirma · Esc fecha",
+                        search.selected + 1,
+                        matches.len()
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
                 egui::ScrollArea::vertical()
                     .id_salt("quick_search_results")
                     .max_height((ctx.content_rect().height() - 150.0).clamp(90.0, 400.0))
                     .show(ui, |ui| {
                         let btn_w = ui.available_width().max(120.0);
-                        for (index, (action, label)) in matches.into_iter().enumerate() {
+                        for (index, &(action, label)) in matches.iter().enumerate() {
                             let selected = search.selected == index;
                             let response = ui.add_sized(
                                 [btn_w, 28.0],
                                 egui::Button::new(label).selected(selected),
                             );
-                            if selected && (up || down || input.changed() || input.gained_focus()) {
+                            if selected && (navigating || input.changed() || input.gained_focus()) {
                                 response.scroll_to_me(None);
                             }
                             if response.clicked() {
@@ -302,7 +359,7 @@ impl VectraApp {
                 "fps": sample.fps, "skipped": sample.skipped
             })),
             "view":{"compact":self.view.compact,"pinned":self.view.pinned,"fullscreen":self.view.fullscreen},
-            "mcp":{"enabled":self.mcp.is_some(),"android":self.remote_permissions.enabled,"screen":self.remote_permissions.screen,"files":self.remote_permissions.files},
+            "mcp":{"enabled":self.mcp.is_some(),"android":self.remote_permissions.enabled,"screen":self.remote_permissions.screen,"files":self.remote_permissions.files,"reload_ready":self.can_reload()},
             "history":{"entries":self.logs.len(),"errors":self.logs.iter().filter(|l|l.error).count()},
             "privacy":"Sem serial, IP, caminhos, logs brutos, aplicativos ou conteúdo Android."
         })
@@ -423,6 +480,31 @@ impl VectraApp {
 mod tests {
     use super::*;
     #[test]
+    fn quick_search_prioritizes_labels_and_ranks_clipboard_action_last() {
+        for (query, expected) in [
+            ("IA", QuickAction::Ai),
+            ("ações", QuickAction::Page(Page::Commands)),
+            ("PAN bluetooth", QuickAction::Page(Page::Connections)),
+            ("pareamento Wi-Fi", QuickAction::Page(Page::Connections)),
+            ("RAM memória", QuickAction::Page(Page::Device)),
+            ("histórico erros", QuickAction::History),
+            ("copiar", QuickAction::Page(Page::Files)),
+        ] {
+            assert_eq!(
+                quick_matches(query).next().map(|v| v.0),
+                Some(expected),
+                "{query}"
+            );
+        }
+        assert!(quick_matches("Wi-Fi RAM").next().is_none());
+        assert!(
+            quick_matches("  ")
+                .map(|v| v.0)
+                .eq(QUICK_ACTIONS.iter().map(|v| v.0))
+        );
+    }
+
+    #[test]
     fn quick_search_finds_local_actions_by_multiple_words() {
         assert!(matches!(
             quick_matches("wifi conexoes").next(),
@@ -502,6 +584,8 @@ mod tests {
         for key in [
             None,
             None,
+            Some(egui::Key::PageDown),
+            Some(egui::Key::PageUp),
             Some(egui::Key::ArrowUp),
             Some(egui::Key::ArrowDown),
             Some(egui::Key::ArrowDown),
@@ -524,11 +608,14 @@ mod tests {
                 },
                 |ctx| app.quick_search_dialog(ctx),
             );
-            if key == Some(egui::Key::ArrowUp) {
+            if matches!(key, Some(egui::Key::ArrowUp | egui::Key::PageDown)) {
                 assert_eq!(
                     app.quick_search.as_ref().unwrap().selected,
                     QUICK_ACTIONS.len() - 1
                 );
+            }
+            if key == Some(egui::Key::PageUp) {
+                assert_eq!(app.quick_search.as_ref().unwrap().selected, 0);
             }
         }
         assert_eq!(app.page, Page::Device);

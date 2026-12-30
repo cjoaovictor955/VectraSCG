@@ -6,7 +6,7 @@ use crate::{
     input::{self, InputMode},
     network::{self, NetworkAction, NetworkKind, NetworkOutcome},
     process,
-    video::{Codec, FrameSample},
+    video::{Codec, FrameSample, MAX_BITRATE_MBPS},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -187,8 +187,11 @@ impl Tools {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
     Minimal,
+    Compact,
     Light,
+    Medium,
     Balanced,
+    Fine,
     Sharp,
 }
 
@@ -200,16 +203,22 @@ impl Quality {
     pub fn label(self) -> &'static str {
         match self {
             Self::Minimal => "Mínimo · até 480 px",
+            Self::Compact => "Compacto · até 640 px",
             Self::Light => "Leve · até 720 px",
+            Self::Medium => "Médio · até 960 px",
             Self::Balanced => "Equilibrado · até 1080 px",
+            Self::Fine => "Fino · até 1280 px",
             Self::Sharp => "Nítido · até 1440 px",
         }
     }
     pub fn settings(self) -> (u16, u8) {
         match self {
             Self::Minimal => (480, 1),
+            Self::Compact => (640, 2),
             Self::Light => (720, 2),
+            Self::Medium => (960, 4),
             Self::Balanced => (1080, 8),
+            Self::Fine => (1280, 12),
             Self::Sharp => (1440, 16),
         }
     }
@@ -259,8 +268,13 @@ pub struct SessionOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameRate {
     Fps5,
+    Fps10,
     Fps15,
+    Fps20,
+    Fps24,
     Fps30,
+    Fps45,
+    Fps48,
     #[default]
     Fps60,
     Fps90,
@@ -272,16 +286,20 @@ pub enum VideoPreset {
     Minimum,
     Reading,
     Economy,
+    Navigation,
     Balanced,
+    HighMotion,
     Detail,
     VariableNetwork,
 }
 impl VideoPreset {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Minimum,
         Self::Reading,
         Self::Economy,
+        Self::Navigation,
         Self::Balanced,
+        Self::HighMotion,
         Self::Detail,
         Self::VariableNetwork,
     ];
@@ -290,7 +308,9 @@ impl VideoPreset {
             Self::Minimum => "Mínimo",
             Self::Reading => "Leitura",
             Self::Economy => "Econômico",
+            Self::Navigation => "Navegação",
             Self::Balanced => "Equilibrado",
+            Self::HighMotion => "Alta fluidez",
             Self::Detail => "Mais detalhe",
             Self::VariableNetwork => "Rede variável",
         }
@@ -300,7 +320,9 @@ impl VideoPreset {
             Self::Minimum => (Quality::Minimal, FrameRate::Fps15, VideoBuffer::Immediate),
             Self::Reading => (Quality::Light, FrameRate::Fps5, VideoBuffer::Immediate),
             Self::Economy => (Quality::Light, FrameRate::Fps30, VideoBuffer::Immediate),
+            Self::Navigation => (Quality::Medium, FrameRate::Fps24, VideoBuffer::Immediate),
             Self::Balanced => (Quality::Balanced, FrameRate::Fps60, VideoBuffer::Immediate),
+            Self::HighMotion => (Quality::Fine, FrameRate::Fps90, VideoBuffer::Immediate),
             Self::Detail => (Quality::Sharp, FrameRate::Fps60, VideoBuffer::Immediate),
             Self::VariableNetwork => (Quality::Light, FrameRate::Fps30, VideoBuffer::Smooth100),
         }
@@ -320,8 +342,13 @@ impl FrameRate {
     pub fn label(self) -> &'static str {
         match self {
             Self::Fps5 => "5 FPS · leitura",
+            Self::Fps10 => "10 FPS",
             Self::Fps15 => "15 FPS · mínimo",
+            Self::Fps20 => "20 FPS",
+            Self::Fps24 => "24 FPS · navegação",
             Self::Fps30 => "30 FPS · econômico",
+            Self::Fps45 => "45 FPS",
+            Self::Fps48 => "48 FPS",
             Self::Fps60 => "60 FPS · equilibrado",
             Self::Fps90 => "90 FPS",
             Self::Fps120 => "120 FPS",
@@ -330,8 +357,13 @@ impl FrameRate {
     pub fn fps(self) -> u8 {
         match self {
             Self::Fps5 => 5,
+            Self::Fps10 => 10,
             Self::Fps15 => 15,
+            Self::Fps20 => 20,
+            Self::Fps24 => 24,
             Self::Fps30 => 30,
+            Self::Fps45 => 45,
+            Self::Fps48 => 48,
             Self::Fps60 => 60,
             Self::Fps90 => 90,
             Self::Fps120 => 120,
@@ -853,7 +885,7 @@ fn start_cancelable(
 ) -> Result<(Session, String), String> {
     if options
         .bitrate_mbps
-        .is_some_and(|rate| !(1..=32).contains(&rate))
+        .is_some_and(|rate| !(1..=MAX_BITRATE_MBPS).contains(&rate))
     {
         return Err("Selecione uma taxa de vídeo entre 1 e 32 Mb/s.".into());
     }
@@ -1200,7 +1232,16 @@ fn execute_input(
     let owned = command.arguments();
     let mut args = vec!["-s", &active.device.serial];
     args.extend(owned.iter().map(String::as_str));
-    process::run_cancelable(adb, &args, Duration::from_secs(5), cancelled).and_then(|output| {
+    // O Android só termina o comando quando o gesto acaba. Reserve também
+    // o tempo de transporte, mantendo o cancelamento da sessão ativo.
+    let timeout = Duration::from_secs(5)
+        + match command {
+            DeviceCommand::Swipe { duration, .. } => {
+                Duration::from_millis(u64::from((*duration).min(5000)))
+            }
+            _ => Duration::ZERO,
+        };
+    process::run_cancelable(adb, &args, timeout, cancelled).and_then(|output| {
         if command.opens_activity() {
             device::check_activity_result(&output)
         } else {
@@ -1788,6 +1829,7 @@ mod tests {
             };
             assert_eq!(info.battery, Some(72.0));
             assert_eq!(info.model, "Teste");
+            assert_eq!(info.display_size, Some([1080, 2400]));
             assert_eq!(info.storage, Some((60000 * 1024, 100000 * 1024)));
             bridge.query(Query::Apps).unwrap();
             let Event::Queried {
@@ -2221,6 +2263,50 @@ mod tests {
     }
 
     #[test]
+    fn intermediate_video_settings_reach_scrcpy_independently_in_view_only() {
+        let fixture = crate::test_support::Fixture::new();
+        let options = SessionOptions {
+            quality: Quality::Compact,
+            frame_rate: FrameRate::Fps45,
+            bitrate_mbps: Some(3),
+            read_only: true,
+            ..Default::default()
+        };
+        let bridge = Bridge::with_tools(fixture.tools());
+        bridge.connect(fixture.device(), options).unwrap();
+        wait_for(&bridge, |event| matches!(event, Event::VideoSize { .. }));
+        let args = std::fs::read_to_string(fixture.dir.join("scrcpy-args.txt")).unwrap();
+        assert!(args.contains("--max-size|640"));
+        assert!(args.contains("--video-bit-rate|3M"));
+        assert!(args.contains("--max-fps=45"));
+        assert!(args.contains("--no-control"));
+        assert!(args.contains("--no-power-on"));
+    }
+
+    #[test]
+    fn navigation_and_high_motion_presets_keep_the_session_limits_and_codec() {
+        let mut options = SessionOptions {
+            codec: Codec::H265,
+            session_limit: Some(Duration::from_secs(120)),
+            ..Default::default()
+        };
+        for (preset, size, fps, mb) in [
+            (VideoPreset::Navigation, 960, 24, 60.0),
+            (VideoPreset::HighMotion, 1280, 90, 180.0),
+        ] {
+            options.bitrate_mbps = Some(3);
+            preset.apply(&mut options);
+            assert!(preset.matches(&options));
+            assert_eq!(options.quality.settings().0, size);
+            assert_eq!(options.frame_rate.fps(), fps);
+            assert_eq!(options.video_buffer, VideoBuffer::Immediate);
+            assert_eq!(options.codec, Codec::H265);
+            assert_eq!(options.session_limit, Some(Duration::from_secs(120)));
+            assert_eq!(options.video_budget_mb(Duration::from_secs(120)), mb);
+        }
+    }
+
+    #[test]
     fn presets_reset_manual_bitrate_and_keep_the_selected_codec_and_counter() {
         let mut options = SessionOptions {
             codec: Codec::Av1,
@@ -2298,6 +2384,38 @@ mod tests {
                 return event;
             }
         }
+    }
+
+    #[test]
+    fn sdk_accepts_full_swipe_duration_plus_transport_overhead() {
+        let fixture = crate::test_support::Fixture::new();
+        let tools = fixture.tools();
+        let (mut session, _) = start(
+            &tools,
+            fixture.device(),
+            SessionOptions {
+                input_mode: InputMode::Touch,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        let adb = tools.adb.unwrap();
+        std::fs::write(fixture.dir.join("timed-swipe"), "").unwrap();
+        let gesture = DeviceCommand::Swipe {
+            from: (539, 1199),
+            to: (539, 1199),
+            duration: 5000,
+        };
+        execute_input(&adb, &session, &gesture, &|| false).unwrap();
+        session.read_only = true;
+        assert!(execute_input(&adb, &session, &gesture, &|| false).is_err());
+        let log = std::fs::read_to_string(fixture.dir.join("input.log")).unwrap();
+        assert_eq!(log.lines().count(), 1);
+        assert!(
+            log.trim_end()
+                .ends_with("input|swipe|539|1199|539|1199|5000")
+        );
     }
 
     #[test]

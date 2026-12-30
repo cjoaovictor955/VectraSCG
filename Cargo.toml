@@ -1,6 +1,6 @@
 [package]
 name = "vectra-scg"
-version = "0.14.0"
+version = "0.16.0"
 default-run = "vectra-scg"
 edition = "2024"
 rust-version = "1.88"

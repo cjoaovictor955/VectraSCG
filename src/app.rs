@@ -6,6 +6,7 @@ mod mcp_control;
 mod mcp_panel;
 #[cfg(test)]
 mod performance_tests;
+mod precision;
 mod rendering;
 mod settings_panel;
 mod support_panel;
@@ -45,9 +46,9 @@ const CARD: Color32 = Color32::from_rgb(22, 26, 34);
 const ELEVATED: Color32 = Color32::from_rgb(28, 33, 43);
 const SURFACE: Color32 = Color32::from_rgb(33, 39, 51);
 const LINE: Color32 = Color32::from_rgb(44, 52, 67);
-const LINE_SOFT: Color32 = Color32::from_rgb(31, 37, 48);
+const LINE_SOFT: Color32 = Color32::from_rgb(36, 43, 55);
 const TEXT: Color32 = Color32::from_rgb(240, 243, 248);
-const MUTED: Color32 = Color32::from_rgb(138, 149, 168);
+const MUTED: Color32 = Color32::from_rgb(155, 167, 186);
 const MINT: Color32 = Color32::from_rgb(72, 214, 168);
 const CYAN: Color32 = Color32::from_rgb(92, 184, 245);
 const AMBER: Color32 = Color32::from_rgb(242, 182, 82);
@@ -142,6 +143,9 @@ pub struct VectraApp {
     consent_device: Option<Device>,
     command: String,
     command_error: Option<String>,
+    precision: precision::Pad,
+    gestures_open: bool,
+    shortcuts: precision::Shortcuts,
     logs: VecDeque<Log>,
     notice: Option<(String, bool)>,
     landscape: bool,
@@ -335,6 +339,9 @@ impl VectraApp {
             consent_device: None,
             command: String::new(),
             command_error: None,
+            precision: precision::Pad::default(),
+            gestures_open: false,
+            shortcuts: precision::Shortcuts::System,
             logs: VecDeque::new(),
             notice: None,
             landscape: false,
@@ -738,6 +745,8 @@ impl VectraApp {
     }
 
     fn clear_device_data(&mut self) {
+        self.precision = precision::Pad::default();
+        self.shortcuts = precision::Shortcuts::System;
         self.app_filter.clear();
         self.overview = None;
         self.launchers.clear();
@@ -750,7 +759,15 @@ impl VectraApp {
             return;
         }
         match self.bridge.query(query) {
-            Ok(()) => self.query_busy = true,
+            Ok(()) => {
+                self.query_busy = true;
+                // Um refresh que falhou não deve deixar o mapa com uma escala antiga.
+                if matches!(query, Query::Overview)
+                    && let Some((info, _)) = &mut self.overview
+                {
+                    info.display_size = None;
+                }
+            }
             Err(error) => self.report(error, true),
         }
     }
@@ -901,6 +918,25 @@ impl VectraApp {
                         ui.spacing_mut().button_padding = Vec2::new(7.0, 4.0);
                         ui.menu_button(RichText::new("Mais").size(11.5), |ui| {
                             ui.set_min_width(210.0);
+                            ui.add_enabled_ui(can_control, |ui| {
+                                ui.menu_button("Navegação e edição", |ui| {
+                                    ui.set_width(228.0);
+                                    self.directional_keys(ui, true);
+                                });
+                                ui.menu_button("Sistema e mídia", |ui| {
+                                    for (label,key) in [
+                                        ("Voltar",Key::Back), ("Início",Key::Home), ("Recentes",Key::Recents),
+                                        ("Reproduzir ou pausar",Key::PlayPause), ("Anterior",Key::Previous), ("Próxima",Key::Next),
+                                        ("Volume −",Key::VolumeDown), ("Volume +",Key::VolumeUp), ("Mudo",Key::Mute)
+                                    ] {
+                                        if ui.button(label).clicked() {
+                                            self.input(DeviceCommand::Key(key));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                            ui.separator();
                             if ui
                                 .add_enabled(
                                     can_control,
@@ -1831,11 +1867,20 @@ impl VectraApp {
             ui.add_space(10.0);
         }
         side_card(ui, |ui| {
-            section_heading(ui, VecIcon::Phone, "ATALHOS DO APARELHO", MINT);
+            if self.active.as_ref().is_some_and(|a| !a.read_only) {
+                self.shortcut_selector(ui);
+            } else {
+                section_heading(ui, VecIcon::Phone, "ATALHOS DO APARELHO", MINT);
+            }
             ui.add_space(3.0);
             let enabled = self.active.as_ref().is_some_and(|a| !a.read_only) && !self.busy;
             let tile_width = ((ui.available_width() - 8.0) * 0.5).max(104.0);
             ui.add_enabled_ui(enabled, |ui| {
+                match self.shortcuts {
+                    precision::Shortcuts::System => (),
+                    precision::Shortcuts::Keys => return self.directional_keys(ui, true),
+                    precision::Shortcuts::Gesture => return self.gesture_shortcuts(ui),
+                }
                 egui::Grid::new("quick_controls")
                     .num_columns(2)
                     .spacing([8.0, 6.0])
@@ -2308,8 +2353,21 @@ impl VectraApp {
         page_intro(
             ui,
             "Ações rápidas e comandos",
-            "Execute ações comuns com um clique ou envie instruções tipadas para a sessão atual.",
+            "Use o direcional, prepare um gesto ou envie um comando para a sessão atual.",
         );
+        ui.horizontal_wrapped(|ui| {
+            for (title, gestures) in [("Controle e comandos", false), ("Gestos de precisão", true)]
+            {
+                if pill_choice(ui, title, self.gestures_open == gestures, MINT).clicked() {
+                    self.gestures_open = gestures;
+                }
+            }
+        });
+        ui.add_space(10.0);
+        if self.gestures_open {
+            self.gestures_page(ui);
+            return;
+        }
         let enabled = self.active.as_ref().is_some_and(|a| !a.read_only) && !self.busy;
         if !enabled {
             banner(
@@ -2407,6 +2465,22 @@ impl VectraApp {
         );
         ui.add_space(12.0);
         card(ui, |ui| {
+            small(ui, "DIRECIONAL E EDIÇÃO");
+            ui.add_space(6.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(Vec2::new(320.0,0.0),Layout::top_down(Align::Min),|ui| {
+                    ui.add_enabled_ui(enabled,|ui|self.directional_keys(ui,false));
+                });
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Navegue sem mover o mouse").strong());
+                    ui.label(RichText::new("Use Tab e as setas para mudar o foco. Enter confirma e Esc depende do aplicativo. Apagar remove antes do cursor e Delete remove à frente.").size(12.5).color(MUTED));
+                    ui.label(RichText::new("No espelhamento, escolha Direcional. Em Só tela, abra Mais.").size(12.5).color(CYAN));
+                });
+            });
+        });
+        ui.add_space(12.0);
+        card(ui, |ui| {
             small(ui, "AÇÃO POR ATALHO DE TEXTO");
             ui.add_space(6.0);
             let mut submit = false;
@@ -2477,6 +2551,8 @@ impl VectraApp {
                         .show(ui, |ui| {
                             for (command, description) in [
                                 ("inicio · voltar · recentes", "Navegação do Android"),
+                                ("cima · baixo · esquerda · direita", "Navegação direcional"),
+                                ("tab · esc · backspace · delete", "Foco e edição de texto"),
                                 ("toque 540 960", "Tocar em uma coordenada da tela"),
                                 (
                                     "arraste 500 1500 500 400 300",
@@ -3843,6 +3919,7 @@ mod tests {
             Overview {
                 manufacturer: "Google".into(),
                 model: "Pixel 8".into(),
+                display_size: Some([1080, 2400]),
                 android: "15".into(),
                 api: "35".into(),
                 battery: Some(84.0),
@@ -4139,6 +4216,7 @@ mod tests {
             Overview {
                 manufacturer: "Samsung".into(),
                 model: "Galaxy S24 Ultra".into(),
+                display_size: Some([1080, 2340]),
                 android: "15".into(),
                 api: "35".into(),
                 battery: Some(85.0),
@@ -4175,6 +4253,18 @@ mod tests {
             app.consent = false;
             app.landscape = false;
             audit("MirrorPortrait", size, false, &mut app);
+            app.shortcuts = precision::Shortcuts::Keys;
+            audit("MirrorKeys", size, false, &mut app);
+            app.active.as_mut().unwrap().input_mode = InputMode::Touch;
+            app.video_size = Some(VideoSize {
+                width: 224,
+                height: 480,
+            });
+            app.shortcuts = precision::Shortcuts::Gesture;
+            audit("MirrorGestures", size, false, &mut app);
+            app.shortcuts = precision::Shortcuts::System;
+            app.active.as_mut().unwrap().input_mode = InputMode::Hid;
+            app.video_size = None;
             app.landscape = true;
             audit("MirrorLandscape", size, false, &mut app);
             app.landscape = false;
@@ -4205,6 +4295,11 @@ mod tests {
                     audit("ConnectionsWifi", size, false, &mut app);
                     app.network_kind = NetworkKind::BluetoothPan;
                     audit("ConnectionsPan", size, false, &mut app);
+                } else if page == Page::Commands {
+                    audit(label, size, false, &mut app);
+                    app.gestures_open = true;
+                    audit("Precision", size, false, &mut app);
+                    app.gestures_open = false;
                 } else {
                     audit(label, size, false, &mut app);
                 }

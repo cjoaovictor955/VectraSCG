@@ -28,6 +28,10 @@ Rede de convidados, VPN, firewall e isolamento de clientes podem impedir comunic
 
 ## Reutilizar um endereço confirmado
 
+O painel confere o formato antes de enviar ao ADB. Cole o endereço completo com a porta. Em IPv6, use colchetes e mantenha o índice da interface quando necessário. Uma entrada longa demais é recusada mesmo que o início pareça válido. O aviso de IP ou interface divergente ajuda a conferir se os campos apontam para o mesmo aparelho.
+
+Use **Alterar porta** para substituir a porta de conexão. Os controles de reaproveitamento de IP funcionam nos dois sentidos entre pareamento e conexão. Confira a porta de cada etapa no Android. Remover um item recente só altera a lista local, sem desconectar o transporte nem revogar a chave.
+
 **Conexões recentes** lista até seis destinos que o ADB confirmou nesta execução. Escolha um endereço para preencher o IP, a porta e o tipo de rede. Confira a porta atual do Android antes de clicar **Conectar transporte** ou pressionar Enter no campo de conexão. A lista pode ser limpa ali mesmo e fica apenas em memória. Ela inclui endereço e tipo de rede. O código de pareamento continua fora do histórico.
 
 Ao conectar, o endereço pode ser selecionado quando aparecer na descoberta nos próximos oito segundos. Selecionar outro dispositivo ou iniciar outra operação de rede cancela essa seleção pendente. Para espelhar, confirme o aparelho no diálogo de autorização.
